@@ -26,9 +26,17 @@ def test_only_an_explicit_true_hides():
 
 
 class _Control:
-    def __init__(self):
+    def __init__(self, name=""):
+        self.name = name
         self.shown = None
         self.label = None
+        self.tab_calls = []
+
+    def MoveBeforeInTabOrder(self, other):
+        self.tab_calls.append(("before", other.name))
+
+    def MoveAfterInTabOrder(self, other):
+        self.tab_calls.append(("after", other.name))
 
     def Show(self, show=True):
         self.shown = show
@@ -50,12 +58,18 @@ class _Control:
 
 
 def _panel(settings):
-    return SimpleNamespace(
+    panel = SimpleNamespace(
         main_window=SimpleNamespace(settings=settings),
-        audio_speed_btn=_Control(), audio_progress_label=_Control(), audio_slider=_Control(),
+        audio_speed_btn=_Control("speed"), audio_progress_label=_Control(),
+        audio_slider=_Control("slider"),
+        _media_action_slot=_Control("media_slot"),
+        _contact_save_btn=_Control("contact_save"),
         conversation_panel=SimpleNamespace(Layout=lambda: None),
         _notify_audio_progress_changed=lambda: None,
     )
+    panel._order_audio_controls_in_tab = MethodType(
+        AudioPlaybackMixin._order_audio_controls_in_tab, panel)
+    return panel
 
 
 def test_playback_shows_what_settings_allow():
@@ -105,7 +119,8 @@ def _loaded_panel(focused_id, playing):
     panel.hidden = []
     panel._hide_audio_controls = lambda: panel.hidden.append(True)
     for name in ("_show_audio_controls", "_show_audio_controls_if_focused",
-                 "_update_audio_controls_for_row", "_format_speed"):
+                 "_update_audio_controls_for_row", "_format_speed",
+                 "_order_audio_controls_in_tab"):
         setattr(panel, name, MethodType(getattr(AudioPlaybackMixin, name), panel))
     return panel
 
@@ -179,3 +194,90 @@ def test_timer_restores_sticker_controls_hidden_after_play():
     AudioPlaybackMixin.on_audio_timer(panel, None)
     assert panel.audio_speed_btn.shown is True
     assert panel.audio_slider.shown is True
+
+
+def test_sticker_speed_comes_before_describe_in_tab_order():
+    # The describe button ("Ler o texto nesse computador") sits in the
+    # media action slot, created before the audio controls: Tab reached it
+    # before the speed button. For the activated sticker, speed (then the
+    # bar) moves before the slot; voice restores the creation order.
+    panel = _loaded_panel("s1", playing=True)
+    panel._audio_controls_anchor_id = "s1"
+    panel._show_audio_controls()
+    assert panel.audio_speed_btn.tab_calls == [("before", "media_slot")]
+    assert panel.audio_slider.tab_calls == [("after", "speed")]
+    panel._audio_controls_anchor_id = None
+    panel._show_audio_controls()
+    assert panel.audio_speed_btn.tab_calls[-1] == ("after", "contact_save")
+    assert panel.audio_slider.tab_calls[-1] == ("after", "speed")
+
+
+def _download_panel(monkeypatch, tmp_path, *, downloads=True):
+    """A panel whose next _toggle_playback must fetch the file first, with
+    the download thread and wx.CallAfter run inline."""
+    from ui.conversation_panel import audio_playback
+
+    panel = _loaded_panel("s1", playing=False)
+    panel._current_audio_id = None
+    panel._audio_stream = None
+    panel._audio_positions = {}
+    panel._stop_audio = lambda: None
+    panel.played = []
+    panel._play_audio = lambda *args, **kwargs: panel.played.append(args[0])
+    panel.outputs = []
+    panel.main_window.output = panel.outputs.append
+    panel.main_window.i18n = SimpleNamespace(t=lambda key: key)
+    panel.main_window._wa_connected = True
+    target = tmp_path / "s1.msv"
+
+    def handle(_msg):
+        if downloads:
+            target.write_bytes(b"x" * 32)
+
+    panel.main_window.handle_audio_message = handle
+
+    class _Thread:
+        def __init__(self, target=None, daemon=None):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    monkeypatch.setattr(audio_playback.threading, "Thread", _Thread)
+    monkeypatch.setattr(audio_playback.wx, "CallAfter",
+                        lambda func, *args, **kwargs: func(*args, **kwargs))
+    return panel, str(target)
+
+
+def test_sticker_sound_downloads_without_announcing(monkeypatch, tmp_path):
+    # Enter on a sticker announced "Baixando..." for a sound that lands in
+    # a blink. The sticker path stays quiet; playback still starts.
+    panel, target = _download_panel(monkeypatch, tmp_path)
+    AudioPlaybackMixin._toggle_playback(
+        panel, "s1", 9, {"messageType": "audioMessage", "soundSticker": True},
+        target, ".ogg")
+    assert panel.outputs == []
+    assert panel.played == ["s1"]
+    # Pressing again while it downloads stays quiet too.
+    panel._downloading_audio_ids = {"s1"}
+    AudioPlaybackMixin._toggle_playback(
+        panel, "s1", 9, {"messageType": "audioMessage", "soundSticker": True},
+        target, ".ogg")
+    assert panel.outputs == []
+
+
+def test_voice_download_still_announces(monkeypatch, tmp_path):
+    panel, target = _download_panel(monkeypatch, tmp_path)
+    AudioPlaybackMixin._toggle_playback(
+        panel, "s1", 9, {"messageType": "audioMessage"}, target, ".ogg")
+    assert panel.outputs == ["downloading"]
+    assert panel.played == ["s1"]
+
+
+def test_failed_sticker_download_still_announces(monkeypatch, tmp_path):
+    panel, target = _download_panel(monkeypatch, tmp_path, downloads=False)
+    AudioPlaybackMixin._toggle_playback(
+        panel, "s1", 9, {"messageType": "audioMessage", "soundSticker": True},
+        target, ".ogg")
+    assert panel.played == []
+    assert len(panel.outputs) == 1 and panel.outputs[0] != "downloading"
