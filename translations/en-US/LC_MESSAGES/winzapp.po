@@ -2934,7 +2934,7 @@ msgctxt "api_update_now"
 msgid "&Update now"
 msgstr "&Update now"
 
-#: translations/en-US/LC_MESSAGES/winzapp.po client/updater.py
+#: translations/en-US/LC_MESSAGES/winzapp.po
 #, python-brace-format
 msgctxt "api_update_outdated_message"
 msgid ""
@@ -2953,7 +2953,7 @@ msgstr ""
 "Would you like to automatically update WPPConnect?"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
-#: client/ui/dialogs/api_version_check.py client/updater.py
+#: client/ui/dialogs/api_version_check.py
 msgctxt "api_update_outdated_title"
 msgid "WPPConnect version outdated"
 msgstr "WPPConnect version outdated"
@@ -10271,6 +10271,14 @@ msgstr "{names} is typing"
 msgctxt "help_guide_unavailable"
 msgid "The usage guide could not be opened."
 msgstr "The usage guide could not be opened."
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/settings_dialog.py
+msgctxt "hide_tray_unread_count_label"
+msgid ""
+"&Hide the unread message count in the system tray (show only the app name)"
+msgstr ""
+"&Hide the unread message count in the system tray (show only the app name)"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/history_search.py
@@ -24946,7 +24954,7 @@ msgctxt "unsupported_message"
 msgid "Incompatible message"
 msgstr "Incompatible message"
 
-#: translations/en-US/LC_MESSAGES/winzapp.po client/updater.py
+#: translations/en-US/LC_MESSAGES/winzapp.po
 msgctxt "update_additional_settings_btn"
 msgid "&Additional settings"
 msgstr "&Additional settings"
@@ -25021,6 +25029,7 @@ msgstr ""
 "is ready to install."
 
 #: translations/en-US/LC_MESSAGES/winzapp.po client/update_package.py
+#: client/updater.py
 #, python-brace-format
 msgctxt "update_checksum_mismatch"
 msgid ""
@@ -25035,7 +25044,7 @@ msgctxt "update_closing_other_accounts"
 msgid "Closing the other WinZapp accounts..."
 msgstr "Closing the other WinZapp accounts..."
 
-#: translations/en-US/LC_MESSAGES/winzapp.po client/updater.py
+#: translations/en-US/LC_MESSAGES/winzapp.po
 msgctxt "update_coordination_failed"
 msgid ""
 "WinZapp could not verify that it is safe to install the update. Installation"
@@ -25044,7 +25053,7 @@ msgstr ""
 "WinZapp could not verify that it is safe to install the update. Installation"
 " was not started."
 
-#: translations/en-US/LC_MESSAGES/winzapp.po
+#: translations/en-US/LC_MESSAGES/winzapp.po client/updater.py
 msgctxt "update_downloading"
 msgid "Downloading update..."
 msgstr "Downloading update..."
@@ -25084,7 +25093,7 @@ msgstr ""
 "been replaced. Check the update log and repair the program files if "
 "necessary, keeping your existing data folder."
 
-#: translations/en-US/LC_MESSAGES/winzapp.po client/updater.py
+#: translations/en-US/LC_MESSAGES/winzapp.po
 msgctxt "update_install_in_progress"
 msgid ""
 "An update installation is already in progress. Wait for it to finish before "
@@ -25213,7 +25222,7 @@ msgctxt "update_progress_title"
 msgid "WinZapp | Installing update"
 msgstr "WinZapp | Installing update"
 
-#: translations/en-US/LC_MESSAGES/winzapp.po client/updater.py
+#: translations/en-US/LC_MESSAGES/winzapp.po
 msgctxt "update_prompt_open_elsewhere"
 msgid ""
 "An update window is already open in another WinZapp account. Finish or close"
@@ -25250,7 +25259,7 @@ msgstr ""
 "WinZapp update {version} has been downloaded. Install it whenever you want "
 "from {menu} > {option}."
 
-#: translations/en-US/LC_MESSAGES/winzapp.po client/updater.py
+#: translations/en-US/LC_MESSAGES/winzapp.po
 #, python-brace-format
 msgctxt "update_recovery_instructions"
 msgid ""
@@ -25282,7 +25291,7 @@ msgstr ""
 "\n"
 "After repairing, open WinZapp again. The update package and diagnostic files have been retained temporarily."
 
-#: translations/en-US/LC_MESSAGES/winzapp.po client/updater.py
+#: translations/en-US/LC_MESSAGES/winzapp.po
 #, python-brace-format
 msgctxt "update_reinstall_downgrade_warning"
 msgid ""
@@ -25292,7 +25301,7 @@ msgstr ""
 "Reinstalling will replace your current version {current} with the older "
 "version {new} from the selected update channel."
 
-#: translations/en-US/LC_MESSAGES/winzapp.po
+#: translations/en-US/LC_MESSAGES/winzapp.po client/updater.py
 msgctxt "update_uac_declined"
 msgid ""
 "Administrator permission was denied, so the update could not be installed."
@@ -26794,7 +26803,7 @@ msgctxt "wpp_reinstall_notice_title"
 msgid "WPPConnect update recommended"
 msgstr "WPPConnect update recommended"
 
-#: translations/en-US/LC_MESSAGES/winzapp.po
+#: translations/en-US/LC_MESSAGES/winzapp.po client/updater.py
 #, python-brace-format
 msgctxt "wpp_update_available_msg"
 msgid ""
