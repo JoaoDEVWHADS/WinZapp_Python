@@ -21,6 +21,7 @@ import pytest
 
 from app_settings import AppSettings
 from main import MainWindow
+from tests.settings_dialog_frame import give_settings_write_state
 from main_window import settings as settings_module
 from ui.dialogs.settings_dialog import SettingsDialog
 
@@ -49,8 +50,12 @@ class _MainWindow:
         self.global_dir = global_dir
         self._save_lock = threading.Lock()
         self.tray_icon = None
+        give_settings_write_state(self)
 
     _apply_global_settings = MainWindow._apply_global_settings
+    _share_keyboard_shortcuts = MainWindow._share_keyboard_shortcuts
+    _shared_shortcut_mirror = MainWindow._shared_shortcut_mirror
+    _compose_shortcuts = MainWindow._compose_shortcuts
     _persist_global_settings = MainWindow._persist_global_settings
     choose_global_settings = MainWindow.choose_global_settings
     _apply_pulled_global_settings = MainWindow._apply_pulled_global_settings

@@ -9,10 +9,12 @@ from ui.shortcut_bindings import refresh_popup_shortcuts
 import pyperclip
 import threading
 import wx
+from core.menu_binds import releases_menu_binds
 from ui.dialogs.clear_chat_confirm import confirm_clear_chat
 from ui.dialogs.archive_chat_confirm import confirm_archive_chat
-from ui.dialogs.delete_chat_confirm import confirm_delete_chat
+from ui.dialogs.delete_chat_confirm import confirm_delete_chat, delete_confirm_key
 from core.utils import format_number
+from main_window.presence_watch import toggle_watch, watching
 
 
 class ChatMenuMixin:
@@ -22,6 +24,7 @@ class ChatMenuMixin:
 
     # ── Conversations context menu ──────────────────────────────────────────
 
+    @releases_menu_binds
     def on_conversations_context_menu(self, event):
         selected_index = self.conversations_list.GetFirstSelected()
         if selected_index == -1:
@@ -70,6 +73,12 @@ class ChatMenuMixin:
             wx.EVT_MENU,
             lambda e, c=chat: self._show_conversation_data(chat=c),
             data_item,
+        )
+        media_item = menu.Append(wx.ID_ANY, f"{i18n.t('open_media_tab')}\tAlt+Shift+X")
+        self.Bind(
+            wx.EVT_MENU,
+            lambda e, c=chat: self._on_open_media_tab(chat=c),
+            media_item,
         )
 
         menu.AppendSeparator()
@@ -184,6 +193,12 @@ class ChatMenuMixin:
             self.Bind(wx.EVT_MENU, self.on_context_menu_close, close_item)
 
         self._append_translation_chat_item(menu, jid)
+        if (jid.endswith(("@s.whatsapp.net", "@c.us", "@lid")) and not is_self
+                and getattr(mw, "_wa_connected", False) and not mw.is_chat_locked(jid)):
+            label = (i18n.t("stop_watch_contact") if watching(mw, jid)
+                     else i18n.t("watch_contact"))
+            watch = menu.Append(wx.ID_ANY, label)
+            self.Bind(wx.EVT_MENU, lambda event: toggle_watch(mw, jid), watch)
         refresh_popup_shortcuts(self, 'chats', menu)
         self.PopupMenu(menu)
         menu.Destroy()
@@ -240,6 +255,7 @@ class ChatMenuMixin:
             )
         return mute_sub
 
+    @releases_menu_binds
     def _popup_mute_menu(self, jid: str, anchor: wx.Window):
         """Alt+Shift+S: let the user pick how long to mute for.
 
@@ -388,10 +404,11 @@ class ChatMenuMixin:
 
     def _on_menu_delete_chat(self, jid: str):
         i18n = self.main_window.i18n
-        # Deleting a group is local-only (see MainWindow.delete_chat: asking
-        # WhatsApp to delete a group chat makes it exit the group first). Say so
-        # in the prompt, so the difference from "Sair do grupo" is explicit.
-        confirm_key = "delete_group_confirm_msg" if jid.endswith("@g.us") else "delete_confirm_msg"
+        # On WPPConnect, deleting a group is local-only (see MainWindow.delete_chat:
+        # asking WhatsApp to delete a group chat makes it exit the group first); the
+        # prompt says so, so the difference from "Sair do grupo" is explicit. On
+        # Neonize the delete reaches the phone and the plain text applies.
+        confirm_key = delete_confirm_key(jid, self.main_window.deletes_group_on_phone())
         if not confirm_delete_chat(
             self, self.main_window,
             i18n.t(confirm_key),

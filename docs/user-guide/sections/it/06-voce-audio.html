@@ -1,0 +1,58 @@
+<!--nav: 🎙️ Voice messages and audio-->
+<p class="lead">Record, listen to and send voice messages, and control playback without leaving the chat.</p>
+
+<h3>Record</h3>
+<table class="field-table">
+  <tr><th>Shortcut</th><th>Action</th></tr>
+  <tr><td class="field-name">Ctrl+R</td><td>Record voice message</td></tr>
+  <tr><td class="field-name">Ctrl+Shift+P</td><td>Pause and resume the recording</td></tr>
+  <tr><td class="field-name">Ctrl+P</td><td>Listen to what was recorded while the recording is paused</td></tr>
+  <tr><td class="field-name">Ctrl+Shift+D</td><td>Discard the recording</td></tr>
+  <tr><td class="field-name">Ctrl+Shift+H</td><td>Record microphone and computer audio</td></tr>
+</table>
+<p>Nelle impostazioni audio, alla voce Riproduzione audio, puoi scegliere se mettere in pausa il messaggio vocale che stai ascoltando quando inizi a registrare con il microfono. L’opzione è attiva per impostazione predefinita. Puoi riprendere l’ascolto dallo stesso punto.</p>
+<ul>
+  <li><strong>Voice message recording channels:</strong> There is one record button. In Settings &gt; Audio, "Voice message recording channels" offers "Automatic (use the device's channels)" (the default), "Mono (mix left and right)" and "Stereo (when available)". Automatic and Stereo keep two channels when the device supports them and use mono otherwise. Mono averages left and right into one channel: use it for a microphone connected only to INPUT 1 or INPUT 2 of an audio interface. A single active input is quieter after averaging, and no automatic gain is applied. In Automatic, a recording with one side completely silent goes out in mono, taken from the side with sound. The choice is fixed when recording starts and also applies to the paused preview. It does not affect calls or microphone + computer audio recording. Stereo voice messages also play on iPhone.</li>
+  <li><strong>Microphone + computer audio:</strong> records in a single message your voice and what the computer plays (a video, music, the screen reader). During the recording, two sliders adjust the volume of the other sounds and of NVDA (without NVDA, the second one is disabled); they only apply to the recording and are kept per account. Before starting, WinZapp warns that everything that plays will go into the recording, with "Don't show again" (the option "Warn before recording computer audio" brings the warning back). If WinZapp stalls for a second or two (a slow or busy computer), the sound of that moment is skipped and the recording goes on. The recording is sent as a voice message, in stereo when both channels carry sound.</li>
+  <li>Recording announcements can be silenced; the screen reader does not start saying "Send" before being interrupted.</li>
+  <li><strong>Riduzione del rumore del microfono:</strong> con «Attiva riduzione del rumore del microfono» selezionata in Impostazioni &gt; Audio, apri le impostazioni del riduttore di rumore e scegli il motore (neurale o di base), quando elaborare (durante la registrazione o all’invio) e cosa fare se la riduzione neurale non riesce. Il modello neurale si scarica una sola volta dalle impostazioni del riduttore di rumore. Selezionando questa opzione, se il modello neurale non è ancora stato scaricato, WinZapp offre di scaricarlo subito.</li>
+  <li>The microphone and speaker used are in Settings &gt; Audio.</li>
+  <li>With Neonize, the voice message is also delivered to contacts on Android.</li>
+  <li>If the computer's file-type library (libmagic) fails to load, Neonize recognizes the type from the file itself and the voice message goes out normally.</li>
+  <li>Mono voice messages are recorded at 64 kbps by default and stereo ones at 128 kbps. In Settings &gt; Audio, "Voice message bitrate (kbps)" (mono) and "Stereo voice message bitrate (kbps)" let you choose from 32 to 256 kbps.</li>
+</ul>
+
+<h3>Dettare nel messaggio</h3>
+<table class="field-table">
+  <tr><th>Shortcut</th><th>Action</th></tr>
+  <tr><td class="field-name">Ctrl+Shift+J</td><td>Inizia a dettare nel campo del messaggio; premi di nuovo per fermare e inserire il testo</td></tr>
+</table>
+<p>Nel campo del messaggio, premi <kbd>Ctrl+Shift+J</kbd> per dettare: il suono della registrazione vocale avvisa che sta ascoltando, tu parli e lo stesso tasto si ferma. Il parlato viene trascritto su questo computer, con la trascrizione locale di Whisper che hai già configurato (valgono il tuo vocabolario e le scelte di lingua), e il testo entra nella posizione del cursore del messaggio; se c'è testo selezionato, viene sostituito, e <kbd>Ctrl+Z</kbd> lo ripristina. WinZapp legge ciò che è stato inserito (solo le prime parole se è lungo) e il focus resta nel campo. Il messaggio non viene mai inviato da solo, l'audio non viene mai salvato né inviato da nessuna parte e non viene scaricato nulla: se non c'è un modello pronto, WinZapp ne dice il motivo. Mentre ascolta, vale anche l'opzione che silenzia la voce di WinZapp durante le registrazioni. Premere il tasto mentre si apre o trascrive annulla, e anche uscire dalla conversazione annulla. Non parte durante la registrazione di un messaggio vocale né durante una chiamata (e lo dice), e un messaggio vocale non parte mentre detti. Una dettatura dura fino a 5 minuti. Puoi cambiare il tasto nella scheda Scorciatoie da tastiera delle Impostazioni.</p>
+
+<h3>Listen</h3>
+<ul>
+  <li>On voice and audio messages, <strong>Enter</strong> or <strong>Space</strong> play and pause. In Settings &gt; Audio you can tell voice messages apart from audio files.</li>
+  <li><strong>Speed:</strong> Alt+, slows down and Alt+. speeds up. The default speed is set in Settings &gt; Audio &gt; Audio playback.</li>
+  <li><strong>Avanzamento:</strong> Quando il cursore di avanzamento riceve il focus, il lettore di schermo legge la posizione come una frase completa nella tua lingua, ad esempio "1 minuto e 40 secondi di 2 minuti e 29 secondi" o "5 minuti di 1 ora, 4 minuti e 19 secondi", con singolare e plurale corretti e senza le parti a zero. Si aggiorna quando ti sposti, con il cursore o con la tastiera.</li>
+  <li><strong>Forward and back:</strong> Shift+Right/Left Arrow moves 5 seconds; Shift+Page Down/Up moves 1 minute; Shift+Home and Shift+End go to the start and the end of what is playing.</li>
+  <li>The following voice messages play in sequence, unless you clear "Automatically play voice messages in sequence" in Settings &gt; User interface. During the sequence, the focused row waits to update its state, so the screen reader does not read over the audio.</li>
+  <li><strong>Ctrl+Alt+Shift+P</strong> pauses or resumes the audio that is playing, from any panel.</li>
+  <li>If the output device changes (headphones unplugged, for example), WinZapp switches to the default device and says so once, by voice. The device chosen in Settings is kept and used again once it is connected, including when it was not connected as WinZapp started.</li>
+  <li>If the sound card is not available (for example, when the computer wakes up), WinZapp tries to restore the audio output when a playback fails; if it still cannot play, it tells you through the screen reader.</li>
+  <li>In Settings, there is an option not to mark audio as played.</li>
+</ul>
+
+<h3>Switch the audio device on the spot</h3>
+<p>Ctrl+Alt+Shift+H opens the list of playback devices and Ctrl+Alt+Shift+G the list of recording devices, numbered 1 to 0: press the number to switch right away, or use the arrows and Enter. The switch applies to sounds, voice messages and calls (a call in progress changes without dropping), for all open accounts, until you close WinZapp. The devices chosen in Settings do not change.</p>
+
+<p>Attiva la riduzione del rumore del microfono in Impostazioni &gt; Audio. Apri le impostazioni del riduttore per scaricare il modello una sola volta, scegliere il processore (CPU, CUDA 12/13 su Windows o CoreML su Mac) e gestire i componenti necessari. L’audio viene elaborato sul computer. In quella stessa finestra scegli il motore, il momento e l’azione in caso di errore:</p>
+<dl>
+  <dt>Motore di riduzione del rumore</dt><dd>Neurale / Media (SpeexDSP) / Leggera (WebRTC) / Di base (noise gate)</dd>
+  <dt>Elabora i messaggi vocali</dt><dd>All&#x27;invio / Durante la registrazione</dd>
+  <dt>Quando la riduzione del rumore non riesce</dt><dd>Invia con riduzione del rumore di base (predefinito) / Mantieni il messaggio vocale in sospeso per riprovare a inviarlo</dd>
+</dl>
+<p>Mantieni l’elaborazione all’invio, predefinita, oppure scegli quella durante la registrazione per lavorare in background mentre registri. Quest’ultima è disponibile solo con CPU o con il percorso CoreML interno al programma. Scegliendo CUDA viene disattivata e si elabora all’invio; non è disponibile l’elaborazione CUDA durante la registrazione. Il percorso CoreML durante la registrazione non è stato validato nell’uso reale. Se l’elaborazione neurale fallisce, l’impostazione predefinita invia con la riduzione di base. Scegli di lasciare il messaggio in sospeso per conservarlo: riprova manualmente dal menu contestuale oppure scegli esplicitamente "Invia senza riduzione del rumore".</p>
+
+<h3>Dispositivo predefinito e registrazioni</h3>
+<p>I suoni e le chiamate impostati su "predefinito di sistema" ora seguono il dispositivo di riproduzione predefinito di Windows: quando colleghi una cuffia che Windows rende predefinita, i suoni di WinZapp e l'audio della chiamata passano a essa, come negli altri programmi.</p>
+<p>Mentre registri audio (un messaggio vocale o il microfono con l'audio del computer), la sincronizzazione periodica in background, la lettura della cronologia e i download dei contenuti multimediali restano in pausa, come già durante una chiamata, così un computer occupato non spezzetta la registrazione.</p>

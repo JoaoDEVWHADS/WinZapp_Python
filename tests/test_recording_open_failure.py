@@ -28,6 +28,7 @@ test_voice_recording_unavailable.py).
 
 import threading
 import types
+from unittest.mock import Mock
 
 import pytest
 
@@ -51,6 +52,8 @@ class _FakeMainWindow:
         self.effective_input_device_name = device_name
         # Only touched once an open succeeds and the panel is armed.
         self.voicemsg_startrecording_sound = types.SimpleNamespace(play=lambda: None)
+        # Touched on an open failure (the classic-sounds error tone).
+        self.voicemsg_errorrecording_sound = types.SimpleNamespace(play=lambda: None)
         self.settings = {"user_interface": {"voice_record_focus": "send"}}
         self.recording_status_calls = []
 
@@ -121,6 +124,11 @@ class _Stub:
         self._recording_open_token = 0
         self._is_recording = False
         self._recording_stream = None
+        # Noise reduction is not under test here: the real open path calls
+        # _start_incremental_denoise once the capture is up. No-op doubles;
+        # the incremental suites cover the real start/cancel behavior.
+        self._start_incremental_denoise = lambda *args, **kwargs: None
+        self._cancel_incremental_denoise = lambda *args, **kwargs: None
         self.settings = {"user_interface": {"voice_record_focus": "send"}}
         for name in ("message_field", "send_message_btn", "record_voice_message_btn",
                      "_add_attachment_btn", "_voice_panel", "conversation_panel",
@@ -164,6 +172,38 @@ def scheduled(monkeypatch):
 
 def _boom(*_args, **_kwargs):
     raise OSError("no default host API")
+
+
+@pytest.mark.parametrize("preference,voice,playing,should_pause", [
+    (None, True, True, True), (False, True, True, False),
+    (True, False, True, False), (True, True, False, False),
+])
+def test_record_command_pauses_only_playing_voice_before_opening_mic(
+        scheduled, monkeypatch, preference, voice, playing, should_pause):
+    panel = _Stub()
+    if preference is not None:
+        panel.main_window.settings["user_interface"]["pause_voice_on_record"] = preference
+    panel._current_audio_id = "listening"
+    panel._current_audio_is_voice = voice
+    panel._is_audio_playing = playing
+    panel._audio_stream = Mock()
+    panel._audio_tempo_ctrl = None
+    panel._audio_timer = Mock()
+    panel._release_chain_held_repaints = Mock()
+    panel.toggle_current_audio_playback = ConversationsPanel.toggle_current_audio_playback.__get__(panel)
+    observed = []
+
+    def open_microphone(*args):
+        observed.append(panel._is_audio_playing)
+        raise OSError("test device")
+
+    patch_conversations_global(monkeypatch, "find_input_device_index", open_microphone)
+    ConversationsPanel.on_record_voice_message(panel, None)
+    assert scheduled[1].wait(5)
+    assert observed == [playing and not should_pause]
+    assert panel._audio_stream.pause.call_count == int(should_pause)
+    panel._audio_stream.play.assert_not_called()
+    assert panel._current_audio_id == "listening"
 
 
 def _dispatch(calls, *override):
@@ -310,6 +350,33 @@ class TestFailedOpenIsAnnounced:
         assert [b[0] for b in _BOXES] == ["audio_device_failed_input"]
         assert stub._is_recording is True
         assert stub._recording_starting is False
+
+
+class TestReportedInsteadOfBoxed:
+    """The virtual buffer's record key, pressed from another program, hands a
+    *report* so a failure is said: a box would leave the focus in WinZapp."""
+
+    @pytest.mark.parametrize("opened,key", [
+        ((None, None, None, False), "voice_recording_device_failed"),
+        ((_FakeStream(), 48000, 1, True), "audio_device_failed_input"),
+    ])
+    def test_the_failure_goes_to_report(self, scheduled, opened, key):
+        calls, fired = scheduled
+        said = []
+        stub = _Stub()
+        stub._start_voice_recording(report=said.append)
+        assert fired.wait(timeout=5)
+        _dispatch(calls, *opened)
+        assert said == [key]
+        assert _BOXES == []
+
+    def test_no_pyaudio_is_reported_too(self, monkeypatch):
+        patch_conversations_global(monkeypatch, "pyaudio", None)
+        said = []
+        stub = _Stub()
+        stub._start_voice_recording(report=said.append)
+        assert said == ["voice_recording_unavailable"]
+        assert stub.main_window.output_calls == []
 
 
 class _FakeSelectivePyAudio:

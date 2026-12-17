@@ -53,7 +53,7 @@ def model_path() -> str:
     return noise_model.installed_path()
 
 
-def _load_session(path: str):
+def _load_session(path: str, cpu_only: bool = False):
     import onnxruntime as ort
 
     from core.cuda_components import runtime as noise_runtime
@@ -64,7 +64,10 @@ def _load_session(path: str):
     # The graphics card when the user chose one and its build is in place
     # (CUDA on Windows, Core ML on macOS), else the processor; the session
     # falls back to the next provider by itself if the first will not start.
-    providers = noise_runtime.providers(ort.get_available_providers())
+    # ``cpu_only`` is for a live call (core/call_neural_denoise.py): one model
+    # run per 10 ms, where a device round trip costs more than the model does.
+    providers = (["CPUExecutionProvider"] if cpu_only
+                 else noise_runtime.providers(ort.get_available_providers()))
     session = ort.InferenceSession(path, sess_options=options, providers=providers)
     logging.info("[noise_reduction] model on %s", session.get_providers()[0])
     meta = session.get_modelmeta().custom_metadata_map
@@ -79,9 +82,10 @@ def _load_session(path: str):
 class NeuralDenoiser:
     """One loaded model; ``process`` is safe to call for any number of recordings."""
 
-    def __init__(self, path: str | None = None, session=None, initial_state=None):
+    def __init__(self, path: str | None = None, session=None, initial_state=None,
+                 cpu_only: bool = False):
         if session is None:
-            session, initial_state = _load_session(path or model_path())
+            session, initial_state = _load_session(path or model_path(), cpu_only)
         self._session = session
         self._initial_state = initial_state
         try:
@@ -156,6 +160,14 @@ def denoise_pcm16(audio: bytes, rate: int, channels: int, denoiser: NeuralDenois
 
 _denoiser: NeuralDenoiser | None = None
 _denoiser_lock = threading.Lock()
+# _denoiser_lock covers CONSTRUCTION only. Inference on the shared singleton
+# is serialized separately: concurrent run() calls on one InferenceSession
+# are a property of the pinned onnxruntime this codebase does NOT claim
+# (the incremental drain carries a private instance for the same reason —
+# see voice_recording._incremental_drain). Two at-send reductions (two
+# notes sent at once, or a kept-pending retry next to another note's send)
+# must wait for each other instead of racing one native session.
+_inference_lock = threading.Lock()
 
 
 def reduce_voice_noise(audio: bytes, rate: int, channels: int,
@@ -182,7 +194,8 @@ def reduce_voice_noise(audio: bytes, rate: int, channels: int,
                     raise FileNotFoundError(model_path())
                 _denoiser = NeuralDenoiser()
             denoiser = _denoiser
-        return denoise_pcm16(audio, rate, channels, denoiser), "neural"
+        with _inference_lock:
+            return denoise_pcm16(audio, rate, channels, denoiser), "neural"
     except Exception:
         logging.warning("[noise_reduction] neural model unavailable, using the noise gate", exc_info=True)
         from core.audio_processing import apply_noise_gate

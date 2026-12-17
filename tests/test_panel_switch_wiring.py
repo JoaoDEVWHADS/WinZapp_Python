@@ -186,6 +186,9 @@ class _Panel(ConversationPanelVisibilityMixin, PinnedMessagesMixin):
         self.log = log
         self.conversation = None
         self._conversation_origin = None
+        # PinnedMessagesMixin reads this when the vault closes. An absent
+        # attribute here would be fabricated as a MagicMock by __getattr__.
+        self._pinned_window = None
         self._group_participants_cache = []
         self._last_list_focus_jid = ""
         self._last_open_jid = ""
@@ -225,7 +228,8 @@ class _Panel(ConversationPanelVisibilityMixin, PinnedMessagesMixin):
     def Layout(self):
         pass
 
-    def populate_messages(self, preserve_focus=False):
+    def populate_messages(self, preserve_focus=False, *, switching_chat=False):
+        self.switching_chat = switching_chat
         self.counts["populate"] += 1
 
     def _backfill_reactions_for_open_conversation(self):
@@ -291,6 +295,17 @@ def _open(mw, jid, origin):
         panel.conversations_label.Hide()
     panel.navigate_to_conversation(mw.chats[jid], origin=origin)
     mw.queued.clear()
+
+
+def test_only_a_different_chat_requests_replacement(world):
+    panel = world.conversations_panel
+    _open(world, A, MAIN)
+    assert not panel.switching_chat
+    _open(world, B, MAIN)
+    assert panel.switching_chat
+    panel.conversation = None  # closing hides the rows
+    _open(world, B, MAIN)
+    assert not panel.switching_chat
 
 
 def _enter(mw, target):

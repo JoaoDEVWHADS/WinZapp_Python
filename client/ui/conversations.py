@@ -1,3 +1,4 @@
+from ui.debounced_search import bind_debounced_search
 from ui.shortcut_bindings import set_shortcut_label
 import base64 as _b64
 import copy
@@ -103,6 +104,7 @@ from datetime import datetime, timedelta
 # the map). The helpers and ArchivedConversationsPanel are re-exported here
 # because tests and callers reach them as ui.conversations.<name>; new code
 # should import them from their module.
+from ui.conversation_panel.composer import message_field_style
 from ui.conversation_panel.archived_panel import (  # noqa: F401
     ArchivedConversationsPanel,
 )
@@ -130,6 +132,7 @@ from ui.conversation_panel.transfer_gauge import (  # noqa: F401
     _FocusedTransferGaugeAccessible,
     _FocusedTransferGauge,
 )
+from ui.conversation_panel.send_notice import SendNotice
 from ui.conversation_panel.accelerators import AcceleratorsMixin
 from ui.conversation_panel.conversation_navigation import ConversationNavigationMixin
 from ui.conversation_panel.chat_lists import WhatsAppListFilterMixin
@@ -159,34 +162,44 @@ from ui.conversation_panel.conversation_info import ConversationInfoMixin
 from ui.conversation_panel.contact_presence import ContactPresencePanelMixin
 from ui.conversation_panel.forwarding import ForwardingMixin
 from ui.conversation_panel.message_actions import MessageActionsMixin
+from ui.conversation_panel.message_labels import MessageLabelsMixin
 from ui.conversation_panel.message_stars import StarActionsMixin
 from ui.conversation_panel.message_accels import MessageAccelsMixin
+from ui.conversation_panel.semantic_jump import SemanticJumpMixin
+from ui.conversation_panel.dictation import DictationMixin
 from ui.conversation_panel.bookmarks import BookmarksMixin
 from ui.conversation_panel.reading_position import ReadingPositionMixin
 from ui.conversation_panel.message_search import MessageSearchMixin
+from ui.conversation_panel.status_bar_context import StatusBarContextMixin
 from ui.conversation_panel.community_comments import CommunityCommentsPanelMixin
 from ui.conversation_panel.commerce import CommercePanelMixin
 from ui.conversation_panel.business_buttons import BusinessButtonsMixin
 from ui.conversation_panel.pinned_messages import PinnedMessagesMixin
+from ui.conversation_panel.message_list_proxy import MessageListProxyMixin
 from ui.conversation_panel.channel_conversation import ChannelConversationMixin
 from ui.conversation_panel.reactions import ReactionsMixin
 from ui.conversation_panel.attachments import AttachmentsMixin
 from ui.conversation_panel.poll_inline import PollInlineMixin
 from ui.conversation_panel.poll_messages import PollMessagesMixin
 from ui.conversation_panel.event_messages import EventMessagesMixin
+from ui.conversation_panel.scheduled_messages import ScheduledMessagesMixin
 from ui.conversation_panel.contact_messages import ContactMessagesMixin
 from ui.conversation_panel.bulk_messages import BulkMessagesMixin
+from ui.conversation_panel.bulk_copy_files import BulkCopyFilesMixin
 from ui.conversation_panel.bulk_transcription import BulkTranscriptionMixin
 from ui.conversation_panel.transcription_delete import TranscriptionDeleteMixin
 from ui.conversation_panel.message_data import MessageDataMixin
 from ui.conversation_panel.panel_visibility import ConversationPanelVisibilityMixin
 from ui.conversation_panel.ai_actions import AIActionsMixin
+from ui.conversation_panel.ai_full_video import AIFullVideoMixin
 from ui.conversation_panel.translation_actions import TranslationActionsMixin
+from ui.conversation_panel.voice_translation import VoiceTranslationMixin
 from ui.conversation_panel.translation_backlog import TranslationBacklogMixin
 from ui.conversation_panel.translation_to_end import TranslationToEndMixin
 from ui.conversation_panel.summary_actions import SummaryActionsMixin
 from ui.conversation_panel.summary_voice import SummaryVoiceMixin
 from ui.conversation_panel.summary_voice_choice import SummaryVoiceChoiceMixin
+from ui.conversation_panel.summary_visual import SummaryVisualMixin
 from ui.conversation_panel.summary_voice_online import SummaryVoiceOnlineMixin
 from ui.conversation_panel.ai_writing import AIWritingMixin
 
@@ -223,32 +236,42 @@ class ConversationsPanel(
     ForwardingMixin,
     MessageActionsMixin,
     StarActionsMixin,
+    MessageLabelsMixin,
     MessageAccelsMixin,
+    SemanticJumpMixin,
+    DictationMixin,
     BookmarksMixin,
     ReadingPositionMixin,
     MessageSearchMixin,
+    StatusBarContextMixin,
     CommunityCommentsPanelMixin,
     CommercePanelMixin,
     BusinessButtonsMixin,
     PinnedMessagesMixin,
+    MessageListProxyMixin,
     ChannelConversationMixin,
     ReactionsMixin,
     AttachmentsMixin,
     PollMessagesMixin,
     EventMessagesMixin,
+    ScheduledMessagesMixin,
     PollInlineMixin,
     ContactMessagesMixin,
     BulkMessagesMixin,
+    BulkCopyFilesMixin,
     BulkTranscriptionMixin,
     TranscriptionDeleteMixin,
     AIActionsMixin,
+    AIFullVideoMixin,
     TranslationActionsMixin,
+    VoiceTranslationMixin,
     TranslationBacklogMixin,
     TranslationToEndMixin,
     SummaryActionsMixin,
     SummaryVoiceMixin,
     SummaryVoiceChoiceMixin,
     SummaryVoiceOnlineMixin,
+    SummaryVisualMixin,
     AIWritingMixin,
     MessageDataMixin,
     wx.Panel,
@@ -588,7 +611,8 @@ class ConversationsPanel(
         self.search_field = wx.TextCtrl(
             self, style=wx.TE_DONTWRAP | wx.TE_PROCESS_ENTER
         )
-        self.search_field.Bind(wx.EVT_TEXT, self.on_search_query_changed)
+        self._search_debouncer = bind_debounced_search(
+            self.search_field, lambda: self.on_search_query_changed(None))
         self.search_field.Bind(wx.EVT_TEXT_ENTER, self._on_search_field_enter)
         self.search_field.Bind(wx.EVT_KEY_DOWN, self._on_search_field_key_down)
         self.search_field.SetAccessible(AccessibleSearchConversations("Ctrl+F"))
@@ -911,7 +935,7 @@ class ConversationsPanel(
         conv_sizer.Add(self._contact_converse_btn, 0, wx.LEFT | wx.BOTTOM, 5)
         self._contact_converse_btn.Hide()
 
-        # Same Ctrl+Shift+S accelerator/accessible reporting as the media
+        # Same Ctrl+S accelerator/accessible reporting as the media
         # "Save as" button (_action_save_as_btn) — _on_action_save_as()
         # dispatches to _on_save_contact_message() for a contactMessage
         # instead of the file-save dialog.
@@ -953,7 +977,7 @@ class ConversationsPanel(
             self._mention_panel, label=i18n.t("mention_suggestions_label")
         )
         _mention_sizer.Add(self._mention_list_label, 0, wx.LEFT | wx.TOP, 3)
-        self._mention_list = wx.ListBox(self._mention_panel, style=wx.LB_SINGLE, size=(-1, 120))
+        self._mention_list = wx.ListBox(self._mention_panel, style=wx.LB_SINGLE, size=(-1, 120))  # no type-ahead: typed characters go to the message field
         self._mention_list.Bind(wx.EVT_KEY_DOWN, self._on_mention_list_key_down)
         self._mention_list.Bind(wx.EVT_CHAR,     self._on_mention_list_char)
         self._mention_list.Bind(wx.EVT_LISTBOX_DCLICK, self._on_mention_list_selected_mouse)
@@ -969,14 +993,14 @@ class ConversationsPanel(
         self._reactions_btn.Hide()
 
         # ── Message input ───────────────────────────────────────────────────
-        self.message_label = wx.StaticText(
+        self.message_label = SendNotice(
             self.conversation_panel, label=i18n.t("type_message")
         )
         conv_sizer.Add(self.message_label, 0, wx.LEFT | wx.TOP, 5)
 
         self.message_field = wx.TextCtrl(
             self.conversation_panel,
-            style=wx.TE_MULTILINE | wx.TE_PROCESS_ENTER | wx.TE_DONTWRAP,
+            style=message_field_style(self.main_window.settings),
         )
         self.message_field.Bind(wx.EVT_TEXT,       self.on_change_message_field)
         self.message_field.Bind(wx.EVT_TEXT_ENTER, self.on_send_message)
@@ -1190,7 +1214,7 @@ class ConversationsPanel(
             self._messages_list_accessibles[mode] = accessible
         control.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.on_message_activated)
         control.Bind(wx.EVT_LIST_ITEM_SELECTED, self.on_message_selected)
-        control.Bind(wx.EVT_LIST_ITEM_FOCUSED, self._on_message_focused)
+        control.Bind(wx.EVT_LIST_ITEM_FOCUSED, self._on_message_focused_timed)
         control.Bind(wx.EVT_CONTEXT_MENU, self.on_messages_context_menu)
         control.Bind(wx.EVT_KEY_DOWN, self._on_messages_list_key_down)
         if isinstance(control, CompatListBoxMessagesCtrl):
@@ -1318,7 +1342,12 @@ class ConversationsPanel(
         self._action_download_btn.SetLabel(i18n.t("download"))
 
         if self.conversation is not None and self.conversation_panel.IsShown():
-            if self.conversation_name:
+            if getattr(self, "_send_block", None):
+                set_shortcut_label(self, self.message_label, 'messages.ID_ALT_FOCUS_FIELD',
+                    self._message_label_text(self.conversation.get("remoteJid", ""),
+                                             self.conversation, self.conversation_name)
+                )
+            elif self.conversation_name:
                 set_shortcut_label(self, self.message_label, 'messages.ID_ALT_FOCUS_FIELD',
                     f"{i18n.t('type_message')} {self.conversation_name}"
                 )

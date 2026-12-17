@@ -24,7 +24,8 @@ from core.utils import (
 from window_title import format_window_title
 from main_window.backlog_flood import held_status
 from core.profile_recovery import profile_is_local
-from core.unread_badge import counts_toward_badge
+from core.unread_badge import (
+    counts_toward_badge, title_unread_first, title_unread_total)
 
 
 class WindowChromeMixin:
@@ -53,8 +54,10 @@ class WindowChromeMixin:
         Single/legacy account -> plain 'WinZapp'; multi-account -> 'WinZapp — <name>'.
         Kept as a pure helper so it's unit-testable and reused by tray/refresh.
         """
-        return format_window_title("WinZapp", self.account_name, unread,
-                                   is_multi=self._is_multi_account())
+        return format_window_title(
+            "WinZapp", self.account_name, unread,
+            is_multi=self._is_multi_account(),
+            unread_first=title_unread_first(getattr(self, "settings", None)))
 
     def _is_multi_account(self) -> bool:
         """True only when MORE than one account is paired.
@@ -76,9 +79,11 @@ class WindowChromeMixin:
     def _build_menubar(self):
         """Create the menu bar with Arquivo, Sincronização and Ajuda menus."""
         self._ID_MARK_ALL_READ = wx.NewIdRef()
+        self._ID_HISTORY_SEARCH = wx.NewIdRef()
         self._ID_SETTINGS      = wx.NewIdRef()
         self._ID_WA_SETTINGS   = wx.NewIdRef()
         self._ID_EXPORT_SETTINGS = wx.NewIdRef()
+        self._ID_MERGE_ACCOUNT_COPY = wx.NewIdRef()
         self._ID_IMPORT_SETTINGS = wx.NewIdRef()
         self._ID_DISCONNECT    = wx.NewIdRef()
         self._ID_EXIT          = wx.NewIdRef()
@@ -96,6 +101,7 @@ class WindowChromeMixin:
         self._ID_WHATS_NEW     = wx.NewIdRef()
         self._ID_WHATS_NEW_SINCE = wx.NewIdRef()
         self._ID_ABOUT         = wx.NewIdRef()
+        self._ID_OFFICIAL_PAGE = wx.NewIdRef()
 
         menubar = wx.MenuBar()
 
@@ -104,6 +110,11 @@ class WindowChromeMixin:
         file_menu.Append(
             self._ID_MARK_ALL_READ,
             f"{self.i18n.t('menu_mark_all_read')}\tCtrl+Shift+Alt+M",
+        )
+        # Every conversation's text at once (ui/dialogs/history_search.py).
+        file_menu.Append(
+            self._ID_HISTORY_SEARCH,
+            f"{self.i18n.t('menu_history_search')}\tCtrl+Shift+G",
         )
         file_menu.AppendSeparator()
         file_menu.Append(
@@ -121,6 +132,8 @@ class WindowChromeMixin:
         # deliberate actions and every letter here is already spoken for.
         file_menu.Append(self._ID_EXPORT_SETTINGS, self.i18n.t("menu_export_settings"))
         file_menu.Append(self._ID_IMPORT_SETTINGS, self.i18n.t("menu_import_settings"))
+        # Messages another copy of this account has (issue #984).
+        file_menu.Append(self._ID_MERGE_ACCOUNT_COPY, self.i18n.t("menu_merge_account_copy"))
         file_menu.AppendSeparator()
         file_menu.Append(
             self._ID_DISCONNECT,
@@ -259,6 +272,7 @@ class WindowChromeMixin:
         help_menu.AppendSeparator()
         help_menu.Append(self._ID_WHATS_NEW, self.i18n.t("menu_whats_new"))
         help_menu.Append(self._ID_WHATS_NEW_SINCE, self.i18n.t("menu_whats_new_since"))
+        help_menu.Append(self._ID_OFFICIAL_PAGE, self.i18n.t("menu_official_page"))
         help_menu.Append(self._ID_ABOUT, self.i18n.t("menu_about"))
         menubar.Append(help_menu, self.i18n.t("menu_help"))
 
@@ -266,9 +280,11 @@ class WindowChromeMixin:
         from ui.shortcut_bindings import refresh_menu_shortcuts
         refresh_menu_shortcuts(self)
         self.Bind(wx.EVT_MENU, self._on_mark_all_read, id=self._ID_MARK_ALL_READ)
+        self.Bind(wx.EVT_MENU, self._on_menu_history_search, id=self._ID_HISTORY_SEARCH)
         self.Bind(wx.EVT_MENU, self.on_ctrl_comma,     id=self._ID_SETTINGS)
         self.Bind(wx.EVT_MENU, self.open_whatsapp_settings, id=self._ID_WA_SETTINGS)
         self.Bind(wx.EVT_MENU, self._on_export_settings, id=self._ID_EXPORT_SETTINGS)
+        self.Bind(wx.EVT_MENU, self._on_merge_account_copy, id=self._ID_MERGE_ACCOUNT_COPY)
         self.Bind(wx.EVT_MENU, self._on_import_settings, id=self._ID_IMPORT_SETTINGS)
         self.Bind(wx.EVT_MENU, self._on_menu_disconnect, id=self._ID_DISCONNECT)
         self.Bind(wx.EVT_MENU, lambda e: self.quit_all_accounts(), id=self._ID_EXIT)
@@ -288,6 +304,7 @@ class WindowChromeMixin:
         self.Bind(wx.EVT_MENU, self._on_whats_new_since, id=self._ID_WHATS_NEW_SINCE)
         self.Bind(wx.EVT_MENU, self._on_about,         id=self._ID_ABOUT)
         self.Bind(wx.EVT_MENU, self._on_open_help_guide, id=self._ID_HELP_GUIDE)
+        self.Bind(wx.EVT_MENU, self._on_open_official_page, id=self._ID_OFFICIAL_PAGE)
 
     def _on_account_hotkey_char(self, event):
         """Frame-level Ctrl+Alt+1..9 → switch to the n-th paired account.
@@ -809,6 +826,10 @@ class WindowChromeMixin:
                 # Another account's call-end key (main_window/call_hotkeys.py);
                 # answers at once, the reject itself is marshalled.
                 on_reject_ringing_call=getattr(self, "_ipc_reject_ringing_call", None),
+                # Another account hands over the virtual buffer's keys
+                # (main_window/virtual_buffer_accounts.py); answers at once.
+                on_virtual_buffer_take=getattr(self, "_ipc_virtual_buffer_take", None),
+                on_virtual_buffer_resync=getattr(self, "_ipc_virtual_buffer_resync", None),
             )
             self._ipc_listener.start()
             ready = self._ipc_listener.wait_ready(timeout=3.0)
@@ -955,6 +976,9 @@ class WindowChromeMixin:
         file_menu.FindItemById(self._ID_MARK_ALL_READ).SetItemLabel(
             f"{self.i18n.t('menu_mark_all_read')}\tCtrl+Shift+Alt+M"
         )
+        file_menu.FindItemById(self._ID_HISTORY_SEARCH).SetItemLabel(
+            f"{self.i18n.t('menu_history_search')}\tCtrl+Shift+G"
+        )
         file_menu.FindItemById(self._ID_SETTINGS).SetItemLabel(
             f"{self.i18n.t('menu_settings')}\tCtrl+,"
         )
@@ -966,6 +990,9 @@ class WindowChromeMixin:
         )
         file_menu.FindItemById(self._ID_IMPORT_SETTINGS).SetItemLabel(
             self.i18n.t("menu_import_settings")
+        )
+        file_menu.FindItemById(self._ID_MERGE_ACCOUNT_COPY).SetItemLabel(
+            self.i18n.t("menu_merge_account_copy")
         )
         file_menu.FindItemById(self._ID_DISCONNECT).SetItemLabel(
             f"{self.i18n.t('menu_disconnect')}\tCtrl+Alt+Shift+D"
@@ -1025,6 +1052,9 @@ class WindowChromeMixin:
             help_menu.FindItemById(self._ID_WHATS_NEW_SINCE).SetItemLabel(
                 self.i18n.t("menu_whats_new_since")
             )
+            help_menu.FindItemById(self._ID_OFFICIAL_PAGE).SetItemLabel(
+                self.i18n.t("menu_official_page")
+            )
             help_menu.FindItemById(self._ID_ABOUT).SetItemLabel(
                 self.i18n.t("menu_about")
             )
@@ -1055,7 +1085,12 @@ class WindowChromeMixin:
         """Help > Usage guide: opens it in the default browser."""
         from core.help_guide import open_help_guide
         if not open_help_guide(self.i18n.language):
-            self.speak_output(self.i18n.t("help_guide_unavailable"))
+            self.speak_output.output(self.i18n.t("help_guide_unavailable"))
+
+    def _on_open_official_page(self, event=None):
+        """Help > Official page: opens the WinZapp website in the browser."""
+        from core.help_guide import open_official_page
+        open_official_page()
 
     def _on_about(self, event=None):
         """Show application authorship, version and license information."""
@@ -1184,6 +1219,11 @@ class WindowChromeMixin:
             pass
         self.connect.show_connection_dial()
 
+    def _on_menu_history_search(self, event=None):
+        """File > Search all conversations (Ctrl+Shift+G)."""
+        from ui.dialogs.history_search import show_history_search
+        show_history_search(self, self)
+
     def _on_mark_all_read(self, event=None):
         """Mark every conversation with unread messages as read — after asking.
 
@@ -1303,8 +1343,9 @@ class WindowChromeMixin:
             # the user sees in the window title, which used to make the
             # title claim unread conversations that were not visible
             # anywhere in the main conversations list.
-            unread_chats = sum(
-                1 for jid, chat in list(self.chats.items())
+            unread_chats = title_unread_total(self.settings, [
+                effective_unread_count(chat)
+                for jid, chat in list(self.chats.items())
                 if jid not in deleted
                 and counts_toward_badge(
                     self.settings,
@@ -1312,8 +1353,7 @@ class WindowChromeMixin:
                     muted=self.is_chat_muted(jid),
                 )
                 and not self.is_chat_locked(jid)
-                and effective_unread_count(chat) > 0
-            )
+            ])
         # Base title carries the account name (multi-account) + unread count,
         # so the user/screen reader can always tell which account this window
         # is — _format_title is the single source of that logic (previously
@@ -1330,6 +1370,9 @@ class WindowChromeMixin:
             self.SetTitle(title)
         if getattr(self, "tray_icon", None) is not None:
             self.tray_icon.update_tooltip()
+        refresh = getattr(self, "refresh_status_bar", None)
+        if callable(refresh):
+            refresh()
 
     def _allow_ui_focus_changes(self) -> bool:
         """Return True only when WinZapp is already visible and active."""
@@ -1423,14 +1466,14 @@ class WindowChromeMixin:
         sweep's own box in Settings > Conteúdo falado — ``speech_key`` is
         "announce_sync_progress" or "announce_media_progress". Never
         interrupts: the user may be reading a message. Nothing is spoken
-        during a WhatsApp voice call either: the chat sweep keeps running
-        through one on purpose (see sync_remote_chats()), and "X de Y" every
-        few seconds would talk over the call.
+        during a WhatsApp voice call or a recording either: the chat sweep
+        keeps running through one on purpose (see sync_remote_chats()), and
+        "X de Y" every few seconds would talk over the call or the take.
         """
         self._set_status(text)
         if self.background_mode or not self._announce_sync_events_enabled():
             return
-        if self._voice_call_in_progress():
+        if self._background_work_paused():
             return
         if not self.settings.get("speech_content", {}).get(speech_key, True):
             return

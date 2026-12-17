@@ -24,6 +24,7 @@ TEXTS = {
     "translation_auto_limit_reached": "limit {limit}",
     "translation_sending": "sending {provider}",
     "translation_locked_confirm": "locked {provider}",
+    "translation_fallback_consent": "fallback {failed} {reason} {provider}",
 }
 
 
@@ -171,19 +172,31 @@ def test_the_same_message_is_queued_once(wx, submitted):
 
 
 @pytest.mark.parametrize("error", ["ai_error_authentication", "ai_error_quota",
-                                   "ai_error_credits", "ai_error_credentials"])
+                                   "ai_error_credits", "ai_error_credentials",
+                                   "ai_error_translation_local_load",
+                                   "ai_error_translation_engine_missing"])
 def test_a_repeating_refusal_pauses_automatic_translation_and_says_so(wx, submitted, error):
     panel = Panel()
     panel._maybe_auto_translate(JID, message(1))
     panel._maybe_auto_translate(JID, message(2))
     submitted[0](None, error)
-    assert panel.spoken == ["translation_auto_paused"]
+    local = error in ("ai_error_translation_local_load", "ai_error_translation_engine_missing")
+    # the offline model's faults also say their own cause, not only "provider refused"
+    assert panel.spoken == (["translation_auto_paused_local", error] if local else ["translation_auto_paused"])
     assert not panel._translation_queue
     panel._maybe_auto_translate(JID, message(3))
     assert len(submitted) == 1
     panel.resume_automatic_translation()
     panel._maybe_auto_translate(JID, message(4))
     assert len(submitted) == 2
+
+
+def test_a_failed_text_of_the_offline_model_does_not_pause(wx, submitted):
+    panel = Panel()
+    panel._maybe_auto_translate(JID, message(1))
+    submitted[0](None, "ai_error_translation_local_failed")
+    panel._maybe_auto_translate(JID, message(2))
+    assert len(submitted) == 2 and panel.spoken == []
 
 
 def test_a_one_off_failure_neither_pauses_nor_speaks(wx, submitted):
@@ -322,11 +335,23 @@ def test_the_shortcut_leaves_rows_without_text_to_their_old_action(monkeypatch):
     calls = []
     panel = SimpleNamespace(messages_list=SimpleNamespace(GetFocusedItem=lambda: 0),
                             _on_translate_message=calls.append)
-    panel._sorted_messages = [{"messageType": "audioMessage", "message": {"audioMessage": {}}}]
+    panel._sorted_messages = [{"messageType": "stickerMessage", "message": {"stickerMessage": {}}}]
     assert message_list.handle_translation_shortcut(panel, object()) is False
     panel._sorted_messages = [message(1)]
     assert message_list.handle_translation_shortcut(panel, object()) is True
     assert calls == panel._sorted_messages
+
+
+def test_the_shortcut_translates_a_voice_message_like_the_menu_item_promises(monkeypatch):
+    from ui.conversation_panel import message_list
+
+    monkeypatch.setattr(message_list, "matches", lambda owner, event, shortcut: True)
+    calls = []
+    voice = {"messageType": "audioMessage", "message": {"audioMessage": {}}}
+    panel = SimpleNamespace(messages_list=SimpleNamespace(GetFocusedItem=lambda: 0),
+                            _on_translate_message=calls.append, _sorted_messages=[voice])
+    assert message_list.handle_translation_shortcut(panel, object()) is True
+    assert calls == [voice]
 
 
 def test_the_menu_item_shows_the_chord_the_user_bound():
@@ -508,3 +533,124 @@ def test_the_shortcuts_start_a_run_or_cancel_the_one_going(wx, submitted):
     assert panel._bulk_translation is None
     panel.messages_list.GetFirstSelected = lambda: -1
     assert panel._message_at_selection() is None
+
+
+OFFLINE = {"provider": "local", "model": "small100-int8", "language": "English", "automatic": True,
+           "scope": "selected", "daily_limit": 1}
+
+
+def test_the_offline_model_turns_a_chat_on_without_asking_to_send_text(wx):
+    saved = {}
+    panel = Panel(OFFLINE)
+    panel.main_window.db.set_metadata_json = lambda key, value: saved.update(value)
+    panel._translation_opt_in = {}
+    panel._toggle_translation_chat(JID, panel._translation_settings())
+    assert wx.asked == [] and saved == {JID: {"provider": "local", "enabled": True}}
+
+
+def test_a_locked_chat_is_translated_offline_without_the_consent_question(wx, submitted, monkeypatch):
+    monkeypatch.setattr(actions, "translation_model_ready", lambda config: True)
+    panel = Panel(dict(OFFLINE, automatic=False))
+    panel.locked.add(JID)
+    panel.main_window._chat_lock_unlocked = True
+    row = message(1)
+    panel._sorted_messages = [row]
+    panel._on_translate_message(row)
+    assert wx.asked == [] and len(submitted) == 1
+
+
+def test_offline_work_reads_no_key_and_charges_no_daily_request(wx, monkeypatch):
+    works = []
+    monkeypatch.setattr(actions, "submit", lambda work, complete: works.append(work))
+    monkeypatch.setattr(actions, "CredentialStore", lambda *a: pytest.fail("no key is read"))
+    monkeypatch.setattr(actions, "translate_chain",
+                        lambda config, key, text, token, others: f"{key!r}:{text}")
+    monkeypatch.setattr(actions, "translation_model_ready", lambda config: True)
+    panel = Panel(OFFLINE)
+    panel._translation_opt_in = {JID: {"provider": "local", "enabled": True}}
+    row = message(1)
+    config = panel._translation_settings()
+    panel._submit_translation(config, "hello 1", actions.RequestToken(), lambda *a: None,
+                              automatic=(JID, row))
+    assert works[0]() == "'':hello 1"
+    assert "auto_usage" not in panel.main_window._app_settings.raw
+
+
+# --- the next provider of the AI media order, offered once after a refusal ---
+
+GROQ_RAW = {"provider": "groq", "model": "qwen/qwen3.8-27b", "language": "Portuguese"}
+
+
+@pytest.fixture
+def offer(wx, monkeypatch):
+    """A panel whose failed manual translation has "gemini" waiting for consent."""
+    monkeypatch.setattr(actions.ai_config, "preferences", lambda app: {})
+    monkeypatch.setattr(actions, "CredentialStore", lambda *a: object())
+    monkeypatch.setattr(actions, "awaiting_consent", lambda config, ai, vault: ["gemini"])
+    monkeypatch.setattr(actions, "key_of", lambda vault, provider: "key")
+    panel = Panel(GROQ_RAW)
+    panel.retried = []
+    panel._submit_translation = lambda config, text, token, complete, **kw: panel.retried.append(kw)
+    return panel
+
+
+def _offer(panel, error="ai_error_billing_overdue", config=None, offered=None):
+    config = config or panel._translation_settings()
+    return panel._offer_translation_fallback(config, error, "hello", object(), lambda *a: None, JID,
+                                             [] if offered is None else offered)
+
+
+def test_a_refused_translation_asks_once_and_retries_with_the_next_provider(offer, wx):
+    assert _offer(offer) is True
+    assert "ai_error_billing_overdue" in wx.asked[0] and "Google Gemini" in wx.asked[0]
+    (retry,) = offer.retried
+    assert [config.provider for config, _key in retry["others"]] == ["gemini"]
+    assert offer.main_window._app_settings.raw["consented_text"] == ["gemini"]
+    assert offer.spoken == ["sending Google Gemini"]
+
+
+def test_a_locked_chats_consent_is_asked_every_time_and_never_remembered(offer, wx):
+    offer.locked.add(JID)
+    offer.main_window._chat_lock_unlocked = True
+    assert _offer(offer) is True
+    assert "consented_text" not in offer.main_window._app_settings.raw
+
+
+def test_declining_the_next_provider_sends_nothing(offer, wx):
+    wx.answer = wx.NO
+    assert _offer(offer) is False and offer.retried == []
+
+
+def test_the_offer_is_made_once_per_request(offer, wx):
+    offered = []
+    assert _offer(offer, offered=offered) is True
+    assert _offer(offer, offered=offered) is False and len(wx.asked) == 1
+
+
+@pytest.mark.parametrize("error", ["ai_error_cancelled", "ai_error_limit", "ai_error_busy"])
+def test_a_failure_another_provider_would_repeat_is_not_offered(offer, wx, error):
+    assert _offer(offer, error=error) is False and wx.asked == []
+
+
+def test_the_offline_model_is_never_replaced(offer, wx):
+    config = TranslationSettings(provider="local", language="Portuguese")
+    assert _offer(offer, config=config) is False and wx.asked == []
+    assert offer._translation_alternates(config) == []
+
+
+def test_a_locked_chats_text_is_never_sent_silently_to_another_provider(wx, monkeypatch):
+    works = []
+    monkeypatch.setattr(actions, "submit", lambda work, complete: works.append(work))
+    monkeypatch.setattr(actions, "CredentialStore", lambda *a: SimpleNamespace(get=lambda p: "key"))
+    monkeypatch.setattr(actions, "store_for_translation", lambda store, provider: store)
+    seen = []
+    monkeypatch.setattr(actions, "translate_chain",
+                        lambda config, key, text, token, others: seen.append(others) or "ok")
+    panel = Panel(GROQ_RAW)
+    panel._translation_alternates = lambda config: ["gemini"]
+    config = panel._translation_settings()
+    panel._submit_translation(config, "hello", actions.RequestToken(), lambda *a: None)
+    panel.locked.add(JID)
+    panel._submit_translation(config, "hello", actions.RequestToken(), lambda *a: None)
+    assert [work() for work in works] == ["ok", "ok"]
+    assert seen == [["gemini"], []]

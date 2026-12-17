@@ -8,12 +8,13 @@ _STAGES = frozenset({
     "media_load_started", "media_ready", "attempt_started", "request_started", "response_headers",
     "response_read", "response_parsed", "ui_start", "ui_waiting", "ui_completed",
     "ui_completion_ignored", "ui_error", "ui_watchdog", "ui_cancel", "ui_close",
-    "ui_close_finished", "request_failed",
+    "ui_close_finished", "request_failed", "retry_waiting",
 })
 _CATEGORIES = frozenset({
-    "authentication", "quota", "credits", "server", "request", "media_size", "media_format",
+    "authentication", "quota", "credits", "billing_overdue", "model", "server", "request", "media_size", "media_format",
     "refusal", "response", "network", "timeout", "cancelled", "busy", "question",
-    "limit", "output_limit", "media", "credentials", "providers",
+    "limit", "output_limit", "media", "credentials", "providers", "providers_none",
+    "providers_vision", "providers_audio", "providers_pdf",
 })
 _EXCEPTION_TYPES = frozenset({
     "TypeError", "ValueError", "AttributeError", "RuntimeError", "OSError",

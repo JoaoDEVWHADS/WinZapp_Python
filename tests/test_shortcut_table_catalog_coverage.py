@@ -26,7 +26,8 @@ class Owner:
     def __init__(self):
         self.settings = {SECTION: {}}
         self.i18n = SimpleNamespace(t=lambda key: {'main_nav': '&Navigation',
-            'messages': '&Messages', 'type_message': 'Ty&pe message'}.get(key, key))
+            'messages': '&Messages', 'type_message': 'Ty&pe message',
+            'calls_create_call_link_button': 'Create call l&ink'}.get(key, key))
         self.ids = {}
 
     def __getattr__(self, name):
@@ -37,7 +38,7 @@ class Owner:
             # The numbered families are lists indexed by digit: the bookmarks
             # and the ten review-by-position commands (ID_REVIEW[d]).
             self.ids[name] = ([number + digit for digit in range(10)]
-                              if 'BOOKMARK' in name or name == 'ID_REVIEW' else number)
+                              if 'BOOKMARK' in name or name in ('ID_REVIEW', 'ID_QUICK_REACTION') else number)
         return self.ids[name]
 
 

@@ -1,8 +1,33 @@
 from store import Store
+import sqlite3
 
 
 def _msg(i, ts):
     return {"id": {"id": i}, "t": ts, "body": i}
+
+
+def test_wal_keeps_durable_commits_readable_during_delivery(tmp_path):
+    path = tmp_path / "bridge.db"
+    store = Store(str(path))
+    reader = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)
+    try:
+        assert store._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert store._conn.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
+        store.message("c", _msg("committed", 1))
+        store._conn.execute("BEGIN IMMEDIATE")
+        store._conn.execute("UPDATE msgs SET ts=2 WHERE chat='c'")
+        # A committed snapshot remains readable while a writer holds a transaction.
+        assert reader.execute("SELECT ts FROM msgs WHERE id='committed'").fetchone()[0] == 1
+        store._conn.commit()
+        assert reader.execute("SELECT ts FROM msgs WHERE id='committed'").fetchone()[0] == 2
+    finally:
+        reader.close()
+        store.close()
+    reopened = Store(str(path))
+    try:
+        assert reopened.messages("c")[0]["id"]["id"] == "committed"
+    finally:
+        reopened.close()
 
 
 def test_latest_and_previous(tmp_path):
@@ -350,3 +375,47 @@ def test_the_store_keeps_nothing_of_a_channel_whatever_the_path(tmp_path):
     s.chat("5551@s.whatsapp.net", name="Ann")
     assert [c["jid"] for c in s.chats()] == ["5551@s.whatsapp.net"]
     assert s.messages(ch, 10) == []
+
+
+def test_omitted_chat_metadata_and_lid_map_survive_migration(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "legacy.db")
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE chats(jid TEXT PRIMARY KEY, name TEXT DEFAULT '', ts INTEGER DEFAULT 0, unread INTEGER DEFAULT 0, archived INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, muted INTEGER DEFAULT 0)")
+    conn.execute("INSERT INTO chats(jid, ts) VALUES ('old@s.whatsapp.net', 100)")
+    conn.commit()
+    conn.close()
+
+    s = Store(path)
+    assert s.chat_omitted_info(["old@s.whatsapp.net"]) is None
+    s.chats_in_batch([("111@lid", {"ts": 200, "omitted": 1, "account_lid": "111@lid"})])
+    assert s.chat_omitted_info(["5511999990001@s.whatsapp.net", "111@lid"]) == {
+        "chat": "111@lid",
+        "account_lid": "111@lid",
+    }
+    s.put_lid_mappings([
+        ("111@lid", "5511999990001@c.us"),
+        ("bad", "5511999990001@s.whatsapp.net"),
+    ])
+    assert s.phone_of_lid("111@lid") == "5511999990001@s.whatsapp.net"
+    assert s.lid_of_phone("5511999990001@c.us") == "111@lid"
+    assert s.phone_of_lid("missing@lid") == ""
+
+
+def test_contacts_in_batch_keep_pushname_does_not_replace_a_stored_nickname(tmp_path):
+    a = Store(str(tmp_path / "x.db"))
+    a.contacts_in_batch([("p1", "", "Novo")])
+    a.contacts_in_batch([("p1", "", "Velho"), ("p2", "", "Outro")], keep_pushname=True)
+    assert a.contact_of("p1")["pushname"] == "Novo"
+    assert a.contact_of("p2")["pushname"] == "Outro"
+
+
+def test_set_media_record_changes_only_the_record(tmp_path):
+    db = Store(str(tmp_path / "s.db"))
+    db.message("a@s.whatsapp.net", {"id": {"id": "M1"}, "t": 1, "star": True})
+    assert db.media_record("M1") is None
+    assert db.set_media_record("M1", b"raw") is True
+    assert db.media_record("M1") == b"raw"
+    assert db.wpp_message("M1")["star"] is True
+    assert db.set_media_record("M1", None) is False
+    assert db.set_media_record("NOPE", b"raw") is False

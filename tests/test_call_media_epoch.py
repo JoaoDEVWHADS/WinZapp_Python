@@ -9,6 +9,7 @@ import types
 import pytest
 
 from core.call_media_ownership import accepts_media_epoch, media_fields, next_stream_epoch
+from core.call_audio_socketio import decode_remote_audio, socketio_binary_to_bytes
 
 A, B = 'a' * 32, 'b' * 32
 
@@ -20,7 +21,9 @@ def socket_methods(*names):
     nodes = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
     nodes += [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_socketio_binary_to_bytes']
     scope = {'base64': base64, 'logging': logging, 'accepts_media_epoch': accepts_media_epoch,
-             'media_fields': media_fields, 'next_stream_epoch': next_stream_epoch}
+             'media_fields': media_fields, 'next_stream_epoch': next_stream_epoch,
+             'decode_remote_audio': decode_remote_audio,
+             'socketio_binary_to_bytes': socketio_binary_to_bytes}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), scope)
     return scope
 
@@ -83,3 +86,39 @@ def test_ambiguous_wasapi_prefix_cannot_choose_an_unrelated_endpoint():
     assert session._wasapi_twin(0, input_device=False) is None
     devices.append({'name': prefix, 'hostapi': 1, 'max_output_channels': 1})
     assert session._wasapi_twin(0, input_device=False) == 3
+
+
+def test_remote_video_stopped_clears_only_the_active_calls_frame():
+    scope = socket_methods('on_call_video_remote_stopped')
+    cleared = []
+    main = N(_active_voice_call={'media_epoch': B},
+             on_call_remote_video_stopped=lambda: cleared.append(1))
+    ws = N(main_window=main, _belongs_to_this_session=lambda data: True)
+    scope['on_call_video_remote_stopped'](ws, {'mediaEpoch': A})
+    assert not cleared
+    scope['on_call_video_remote_stopped'](ws, {'mediaEpoch': B})
+    assert cleared == [1]
+
+
+def test_remote_audio_dropped_by_epoch_is_counted_and_logged(caplog):
+    import logging as _logging
+    scope = socket_methods('on_call_audio_remote')
+    main = N(_active_voice_call={}, on_call_remote_audio=lambda *a, **k: None)
+    ws = N(main_window=main, _belongs_to_this_session=lambda data: True)
+    with caplog.at_level(_logging.WARNING):
+        for _ in range(3):
+            scope['on_call_audio_remote'](ws, {'pcm': base64.b64encode(b'synthetic').decode(), 'mediaEpoch': A})
+    assert ws._call_remote_audio_epoch_drops == 3
+    assert sum('dropped by media epoch' in r.message for r in caplog.records) == 1
+
+
+def test_epoch_drop_log_starts_again_for_the_next_call(caplog):
+    import logging as _logging
+    scope = socket_methods('on_call_audio_remote')
+    main = N(_active_voice_call={}, on_call_remote_audio=lambda *a, **k: None)
+    ws = N(main_window=main, _belongs_to_this_session=lambda data: True)
+    frame = base64.b64encode(b'synthetic').decode()
+    with caplog.at_level(_logging.WARNING):
+        scope['on_call_audio_remote'](ws, {'pcm': frame, 'mediaEpoch': A})
+        scope['on_call_audio_remote'](ws, {'pcm': frame, 'mediaEpoch': B})
+    assert sum('dropped by media epoch' in r.message for r in caplog.records) == 2

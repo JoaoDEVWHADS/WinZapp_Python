@@ -117,6 +117,9 @@ class _MainWindow:
     def output(self, text, interrupt=False):
         self.spoken.append(text)
 
+    def play_edit_saved_sound(self, remote_jid):
+        pass
+
     def edit_message(self, remote_jid, message_id, new_text, mentioned_jids=None):
         self.edit_calls.append((message_id, new_text))
         self.mention_calls.append(mentioned_jids)
@@ -139,6 +142,12 @@ class _Panel:
     _send_message_edit = ConversationsPanel._send_message_edit
     _rollback_message_edit = ConversationsPanel._rollback_message_edit
     _message_own_links = ConversationsPanel._message_own_links
+
+    def _persist_message_local_flag(self, jid, msg):
+        # What ConversationsPanel writes to the messages table (issue 1098).
+        self.persisted = getattr(self, "persisted", [])
+        self.persisted.append((jid, msg.get("key", {}).get("id"),
+                               copy.deepcopy(msg.get("message"))))
 
     def __init__(self, messages, edit_result=True):
         self._sorted_messages = messages

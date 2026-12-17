@@ -54,7 +54,7 @@ class TestOnOpenHelpGuideSpeaksWhenItCannotOpen:
         spoken = []
         stub = type("Stub", (), {})()
         stub.i18n = type("I18n", (), {"language": "en-US", "t": lambda self, key: key})()
-        stub.speak_output = spoken.append
+        stub.speak_output = type("Speech", (), {"output": lambda self, text: spoken.append(text)})()
         return WindowChromeMixin._on_open_help_guide, stub, spoken
 
     def test_announces_the_failure(self, monkeypatch):
@@ -73,3 +73,12 @@ def test_an_opener_that_raises_oserror_reports_failure():
         raise OSError("no handler")
 
     assert open_help_guide("en-US", open_file=broken) is False
+
+
+def test_official_page_opens_the_winzapp_website():
+    from core.help_guide import OFFICIAL_PAGE_URL, open_official_page
+
+    opened = []
+    assert open_official_page(open_url=lambda url: opened.append(url) or True) is True
+    assert opened == ["https://blind-center.com.br/projects/winzapp/"]
+    assert OFFICIAL_PAGE_URL == opened[0]

@@ -7,12 +7,14 @@ and the "Admins and followers" window read again on it, as on WPPConnect
 channelsWatchBridge.ts).
 
 The events are neonize's own (NewsletterJoin 32, NewsletterLeave 33,
-NewsletterMuteChange 34) and WinZapp's NewsletterChange (58: whatsmeow patch
-0013, neonize patch 0019), every other channel notification WhatsApp Web
+NewsletterMuteChange 34) and WinZapp's NewsletterChange (101: whatsmeow patch
+0013, neonize patch 0017), every other channel notification WhatsApp Web
 handles; an older build without one simply never sends it.
 """
 import logging
 import re
+
+import scheduled_messages
 
 log = logging.getLogger("bridge")
 
@@ -67,6 +69,8 @@ def register_events(cli, s):
         def handler(_client, event, kind=kind):
             try:
                 kind = kind_of(kind, event)
+                if scheduled_messages.notified(s, kind, event):
+                    return      # a scheduled message's notification, not a channel's
                 if not wanted(kind):
                     log.info("channel notification %s", kind or "?")
                     return

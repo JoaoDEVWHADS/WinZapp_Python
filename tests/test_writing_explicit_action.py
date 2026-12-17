@@ -38,6 +38,24 @@ def test_shared_windows_keep_existing_autostart():
     assert calls == ['result-focus', run]
 
 
+def test_quick_translation_waits_for_language_and_other_quick_actions_start():
+    calls = []
+    run = object()
+    hook = production_method('client/ui/dialogs/ai_writing_dialog.py', 'WritingHelpDialog', '_on_open',
+                             TRANSLATE='translate', wx=NS(CallAfter=lambda fn: calls.append(fn)))
+    dialog = NS(_auto_run=True, _initial_action='translate', _regenerate=run,
+                status=NS(ChangeValue=lambda key: calls.append(key)), i18n=NS(t=lambda key: key),
+                target=NS(SetFocus=lambda: calls.append('target-focus')),
+                result=NS(SetFocus=lambda: calls.append('result-focus')))
+    hook(dialog)
+    assert calls == ['writing_choose_before_run', 'target-focus']
+
+    calls.clear()
+    dialog._initial_action = 'professional'
+    hook(dialog)
+    assert calls == ['result-focus', run]
+
+
 def test_action_change_only_updates_choice_controls():
     calls = []
     hook = production_method('client/ui/dialogs/ai_writing_dialog.py', 'WritingHelpDialog', '_action_changed')
@@ -79,12 +97,12 @@ def test_explicit_run_uses_current_choice_and_submits_once():
                             record=lambda *a, **kw: None,
                             wx=NS(CallLater=lambda *a: later, CallAfter=lambda *a: None),
                             submit=lambda work, done: calls.append(('submit', work())),
-                            _WATCHDOG_GRACE_SECONDS=5,
+                            _WATCHDOG_GRACE_SECONDS=5, ai_config=NS(has_local=lambda providers: False),
                             DescriptionError=RuntimeError, CredentialError=ValueError)
     for chosen in ['check', 'professional', 'translate']:
         calls.clear()
         operation = NS(total_seconds=60)
-        session = NS(active=None, begin=lambda q: (1, operation))
+        session = NS(active=None, begin=lambda q, local=False: (1, operation))
         d = NS(session=session, _valid=lambda: True, _consent=lambda: calls.append('consent') or True,
                _question=lambda: chosen, _busy=lambda busy: None,
                i18n=NS(t=lambda key: key), status=NS(ChangeValue=lambda t: None), _speak=lambda t: None,

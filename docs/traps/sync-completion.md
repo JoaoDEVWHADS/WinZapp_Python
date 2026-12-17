@@ -1,5 +1,27 @@
 # Sync completion, on-demand history and the incremental round
 
+## Offline replay can be limited by durable commits, not the network (2026-11-26)
+
+A reconnect at 00:19:57 announced 2,681 messages and 5,616 total items. Minutes
+later it was still replaying old messages and read/played receipts in order.
+Watchdog stacks showed the wx thread waiting in reaction persistence, ack
+persistence, local-read metadata and remote-contact persistence, all through
+`DatabaseBridge._call()`/`future.result()` (one stall lasted 7.4 s).
+
+The bridge store still used SQLite's default rollback journal. Isolated files
+on the same drive measured median single-row FULL commits of about 183 ms with
+DELETE versus 49 ms with WAL; a read-only connection to the busy bridge database
+could not obtain its lock within three seconds. These are storage measurements,
+not a measured end-to-end speedup or proof that every replay delay is local.
+
+The bridge now selects WAL while keeping synchronous=FULL. Backups already use
+SQLite's backup API, so committed WAL content is included. Client UI persistence
+uses the fenced, coalesced event queue described in `message-pipeline.md`.
+Preserve commit-before-emit in the bridge, receipt ordering, monotonic acks,
+copied queued values, distinct message/contact keys, and close/reset fences.
+Never accelerate this by skipping receipts, marking the offline stream complete
+early, or dropping SQLite's durability guarantees.
+
 ## A missing CDP result is not an empty ChatStore (2026-10-16)
 
 On a live 715-chat account, the page reported `WPP.isReady=true`,
@@ -200,3 +222,138 @@ Web state is lost; its cost is a pause of the page's JavaScript.
   `message_failures`. A 404 (a server without the route) stops the requests
   for the rest of the run.
 - The V8 heap cap of part 3 stays out: see the start of this section.
+
+## `INITIAL_BOOTSTRAP` 399-chat cap and `OmittedConversationMetadata` (`odhs-v2`, 2026-11-18)
+
+- **Measured cutoff (iPhone primary, Neonize logs `2026-10-28` vs `2026-11-17`)**: On
+  `2026-10-28`, `INITIAL_BOOTSTRAP` (`syncType = 0`) delivered `699` chats (`700 - 1`
+  excluding `status@broadcast`). By `2026-11-17`, WhatsApp for iOS lowered that cap to
+  `400` (`399` chats across three consecutive pairings: `296` unarchived + `103`
+  archived on a ~1,014-chat account), cutting off all main and archived conversations
+  older than the 296th unarchived chat (`2026-06-30`). Even when a `FULL` sync (`days =
+  3650`) delivered all 63 chunks to `100%`, none of the ~600 older conversations arrived
+  because primary devices only send `RECENT` and `FULL` message chunks for conversations
+  present in `INITIAL_BOOTSTRAP`.
+- **Why undated empty rows appeared right after the cutoff**: `Session._load_names`
+  (`get_joined_groups()` in `neonize_bridge/server.py`) inserted every joined `@g.us`
+  row into `chats` with `ts = 0` and 0 messages — including **community parent
+  containers** (`GroupParent.IsParent == True`, which are never conversations in
+  WhatsApp) and older joined groups omitted from `INITIAL_BOOTSTRAP`.
+  `client/main_window/chats_store.py` drops activityless 1:1 chats (`t == 0`), but keeps
+  named `@g.us` rows, leaving undated empty groups and community parents immediately
+  below the 296th main chat. `Session._load_names`, `Session._group`, and
+  `Session._store_history_block` now skip `isParentGroup` / `GroupParent.IsParent`
+  entries cleanly.
+- **Exact `odhs-v2` wire protocol (verified over CDP against WhatsApp Web
+  `2.3000.1052669929`: `WAWebProtobufsCompanionReg.pb`, `WAWebProtobufsHistorySync.pb`,
+  `WAWebProtobufsE2E.pb`, `WAWebOmittedConversationMetadataCapabilities`,
+  `WAWebOmittedConversationMetadataReceiver`,
+  `WAWebHandleWorkerCompatibleRecentSyncChunk`, `WAWebSendNonMessageDataRequest`)**:
+  - **Capability advertisement (pairing-only)**:
+    `WACompanionReg.DeviceProps.HistorySyncConfig.supportOmittedConversationMetadata =
+    28` (`bool`). Whatsmeow sends `DeviceProps` only inside `getRegistrationPayload` at
+    pairing time, never in `getLoginPayload` on reconnect — so sessions paired without
+    field 28 must unlink and re-pair once to receive older conversations. Also beware
+    the singleton merge trap: `goneonize/main.go` merged into the process-global
+    `store.DeviceProps`, leaking `FullSyncDaysLimit` and accumulating unknown field
+    bytes across sessions until `applyDeviceProps` (`goneonize/device_props.go`,
+    `neonize 0031`) reset `store.DeviceProps` from `baseDeviceProps` on each `Neonize()`
+    call.
+  - **Incoming metadata batches**: `INITIAL_BOOTSTRAP` carries
+    `HistorySync.omittedConversationMetadataSnapshotId = 26` (`string`). Before ordinary
+    `RECENT` message chunks, the phone sends `HistorySync` chunks with `syncType =
+    RECENT (3)`, `conversations = []`, `phoneNumberToLidMappings`, and
+    `HistorySync.omittedConversationMetadata = 25` (`OmittedConversationMetadata`:
+    `snapshotId = 1`, `snapshotTimestampMs = 2`, `batchIndex = 3`, `batchCount = 4`,
+    `complete = 5`, `repeated Conversation conversations = 6`, alongside
+    `HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND = 9`).
+  - **Progress/resume trap**: The final omitted-metadata batch arrives with `syncType =
+    RECENT (3)` and `progress = 100` (`complete = true`). Leaving `percent = None` and
+    skipping `history_resume.note_block` when `omitted_history.is_omitted_batch(data)`
+    is true keeps `history_progress` and `history_resume` from falsely reporting
+    `RECENT` completion at `100%` before real message chunks start arriving.
+  - **PN↔LID mappings and `tcToken` privacy tokens**: Many omitted 1:1 conversations are
+    keyed by `@lid` with 0 messages. `whatsmeow 0017` (`omitted_history.go`) decodes
+    omitted conversations via `protowire`, persists PN↔LID mappings synchronously before
+    `DownloadHistorySync` dispatches `events.HistorySync`, and passes omitted
+    conversations to `storeHistoricalMessageSecrets` for `tcToken` storage;
+    `neonize_bridge/store.py` also maintains `lid_map` so address-book names and unsaved
+    phone numbers resolve immediately in `list-chats` and `contact/pn-lid`.
+  - **Anchorless `INITIAL_REVERSE_HISTORY` requests**: Omitted chats hold 0 local
+    messages (`oldestMsgID` is absent). `neonize_bridge/older_history.py` tracks them
+    via `chats.omitted = 1` and `chats.account_lid`, requesting the first 50-message
+    page via `send_peer_message` with `PeerDataOperationRequestMessage`
+    (`peerDataOperationRequestType = 3`, `HistorySyncOnDemandRequest`: `chatJID = 1`,
+    `onDemandMsgCount = 4`, `accountLid = 6`, `supportInlineResponse = 7` = `true`,
+    `mode = 8` = `INITIAL_REVERSE_HISTORY = 1`, wired in
+    `neonize_bridge/omitted_history.py`). The phone answers asynchronously with
+    `syncType = ON_DEMAND (6)` (`received-message` with `isMdHistoryMsg: True`); once
+    any message lands, `oldest_real` takes over with normal message-anchored
+    `request_history_sync`, while an empty reply marks `OMITTED_ANCHOR` (`__omitted__`)
+    exhausted.
+  - **Client gating and empty-conversation focus trap**: Unopened 0-message omitted
+    chats remain unrequested on Pass 1 of `_backfill_empty_chats`
+    (`client/main_window/backfill.py`) so hundreds of older chats never spam phone
+    lock-screen notifications; `_wake_backfill_for_opened_chat` re-queues a short
+    non-exhausted chat and calls `schedule_backfill` whenever
+    `_note_conversation_opened` runs. Interactive `Home`/`Up` inside an empty open
+    conversation (`client/ui/conversation_panel/history_loading.py`,
+    `client/main_window/history.py`) supports `oldest_msg = None` (calling
+    `/get-messages/:phone?count=N` without `direction=before` and escalating to
+    `request_older_messages(..., user_asked=True)`), and focuses `max(0,
+    len(sorted_messages) - 1)` when `old_count == 0` instead of `n_new` (which equals
+    `len(sorted_messages)` and would be out of bounds).
+
+## When the phone sends no omitted batch: `RECENT_CONVERSATIONS_ON_DEMAND_REQUEST` (2026-11-21)
+
+- **Report**: a ~1,014-chat iPhone account, three pairings on 2026-11-21 with build
+  `3.0.0.5853alpha` (which already advertised field 28 and handled omitted batches):
+  `INITIAL_BOOTSTRAP` carried 399 chats, `RECENT` 13 blocks and `FULL` 64 blocks
+  (~300,000 messages, `100%`) and the bridge log has **no** `history omitted` line, so the
+  client listed 458 chats (359 main + the archived ones) and the oldest had its newest
+  message on `2026-07-01`. The phone itself stopped sending; nothing in WinZapp dropped a
+  chat. Whether field 28 reaches that phone's registration, or the phone only honours it
+  with other capabilities, is not known.
+- **Fallback** (`neonize_bridge/recent_conversations.py`): when `INITIAL_BOOTSTRAP` holds
+  `>= 390` conversations (counted as logged, `history: 399 chats`, status and community
+  containers included: the first version counted the list's chats against 399, got 398 and
+  never asked, 2026-11-25) and no omitted batch follows, once the pairing's transfer is complete the
+  bridge sends WhatsApp's own `PeerDataOperationRequestType.RECENT_CONVERSATIONS_ON_DEMAND_REQUEST`
+  (`15`, `RecentConversationsOnDemandRequest { conversationCount = 2000,
+  messagesPerConversation = 50 }`), up to 3 times, 90 s apart. The answer is
+  `HistorySync` blocks of `syncType = 9`, stored by the ordinary path of
+  `_store_history_block` and kept out of the numbered transfer's progress. Experimental:
+  the answer is logged (`recent conversations answer: N chats (M new), K messages`), read
+  it in the next report before building on it.
+- **Held, not announced**: until the answer arrives or 270 s pass after the transfer
+  completed, `history-sync-status` says `initialSyncComplete = false`
+  (`history_progress.Progress.state(hold=...)`), so the client's first sync lists the new
+  chats with their real archived/pinned state. A chat the answer adds after that reaches
+  the client as one silent `received-message` (`isMdHistoryMsg`) with its newest message,
+  never for an archived chat (its flag only travels in the chat list).
+
+
+
+## WPPConnect: the same 399-chat cap (2026-11-26)
+
+The reporter's WPPConnect run showed the same cap: WhatsApp Web stored ~472
+chats of an account with ~1000. `requestRecentConversations`
+(`client/api_patches/src/controller/deviceController.ts`) sends WhatsApp Web's
+own `RECENT_CONVERSATIONS_ON_DEMAND_REQUEST`, and
+`client/main_window/wpp_recent_conversations.py` asks once per launch when the
+chat list has at least 390 chats. The chat counts in WinZapp's logs
+(`full pass: N target chat(s)`, `listChats raw=`) are what WhatsApp Web holds,
+never the account's real total.
+
+## The request for more conversations got no answer (2026-11-27)
+
+Gustavo T.'s pairings of 2026-11-27 (alpha with #938/#940): the bridge sent
+`RECENT_CONVERSATIONS_ON_DEMAND_REQUEST` (2000 chats x 50 messages) three times
+per pairing, and the iPhone sent nothing back: no type-9 block, no
+`recent conversations answer`. WhatsApp Web's own caller sends 10 x 10, and only
+when the phone advertises `recentConversationsOnDemand`. So both engines now
+try variants in order (`VARIANTS` in `neonize_bridge/recent_conversations.py`
+and `client/main_window/wpp_recent_conversations.py`: 10 x 10, 2000 x 10,
+2000 x 50, and on Neonize the full-history request), stop at the first one that
+grows the chat store, and log every peer answer (`peer answer: request type N`).
+This is a probe: read those log lines before building anything else on type 15.

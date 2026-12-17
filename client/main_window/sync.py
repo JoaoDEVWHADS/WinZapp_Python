@@ -27,6 +27,7 @@ from core.incremental_sync import (
     chat_sync_marker as _chat_sync_marker,
     classify_chat_sync as _classify_chat_sync,
     select_stale_rechecks as _select_stale_rechecks,
+    stale_recheck_budget as _stale_recheck_budget,
 )
 from core.api_client import api_post, sync_throttled
 from core.page_heap import collect_after_batch
@@ -44,6 +45,8 @@ from core.conversation_resync import (
 )
 from main_window.message_rules import is_countable_message
 from main_window.api_start_behind_window import wait_for_api_start
+from main_window import history_transfer
+from main_window import wpp_recent_conversations
 from core.utils import auto_download_enabled, prune_chats_messages
 
 
@@ -378,6 +381,10 @@ class SyncMixin:
         self.create_basic_files()
         logging.info("[prepare_sync] basic files ready — opening DatabaseBridge")
 
+        # Another copy's messages are merged on the files, before the
+        # database is opened (issue #984).
+        self._merge_other_copy_at_startup()
+
         # Initialise DatabaseBridge (async→sync bridge)
         self.db = DatabaseBridge(data_path("messages.db"), self.key)
         logging.info("[prepare_sync] DatabaseBridge open — loading metadata")
@@ -556,13 +563,19 @@ class SyncMixin:
             for k, v in dict(self.db.get_metadata_json("group_send_perms", {})).items()
             if isinstance(v, dict)
         }
+        self._load_left_groups()
 
         if settings_dirty:
             self.save_settings()
 
         logging.info("[prepare_sync] metadata loaded — loading local chats (bulk DB call, up to 120s)")
+        # Before the chats are read: rows a 1:1 chat took from an old-style group
+        # (#976) go back first, so the chats load already right.
+        from core import misfiled_group_repair
+        returned = misfiled_group_repair.run_at_startup(self)
         #Get Local Chats
         self.chats = self.get_chats()
+        misfiled_group_repair.refresh_after_return(self, *returned)
         self._reconstruct_last_reactions_from_records()
         logging.info("[prepare_sync] local chats loaded (%d) — loading LID cache", len(self.chats))
         self._load_local_lid_cache()
@@ -577,6 +590,7 @@ class SyncMixin:
             time.sleep(120)
             self._maybe_vacuum_database()
         threading.Thread(target=_db_maintenance, daemon=True).start()
+        self._start_expired_messages_sweep()  # temporary group messages (expired_messages.py)
 
         # Build cache first so deduplicate_chats() can use it as a fallback
         # for @lid chats whose messages carry no remoteJidAlt bridge field.
@@ -683,6 +697,12 @@ class SyncMixin:
             return
         existing = getattr(self, "sync_thread", None)
         if existing is not None and existing.is_alive():
+            return
+        # A round started inside a call froze the WhatsApp Web page for seconds
+        # (live, 2026-11-21: a link call's media session did not survive it); the gate
+        # sits where the round is decided, so one never starts half-way through.
+        paused = getattr(self, "_background_work_paused", None)
+        if callable(paused) and paused():
             return
         # Back off further after each failed round (the usual cause is the
         # WhatsApp Web page still busy with its own history sync), but never
@@ -1087,6 +1107,8 @@ class SyncMixin:
             return
         # Give WPPConnect/WA-JS internal stores 1s to settle if needed
         logging.info("[start_sync] WhatsApp connected. Proceeding to sync...")
+        # the phone's history transfer after a pairing: keep its WhatsApp open
+        history_transfer.start_watch(self)
         time.sleep(1)
         # Before anything this round says or latches. A wipe landing during the
         # connection wait above would otherwise find self.chats empty, latch
@@ -2012,6 +2034,8 @@ class SyncMixin:
         # the media phase and every future sync equally pointless, and until
         # this line existed there was no way to tell that from the log.
         self.log_history_sync_status(context="after initial sync")
+        # WPPConnect only: the phone caps its first batch at 399 chats
+        wpp_recent_conversations.start(self)
 
         # Chats whose history WhatsApp Web had not loaded into its store yet get
         # retried on their own thread — see _backfill_empty_chats(). It runs in
@@ -2107,7 +2131,7 @@ class SyncMixin:
                     list(self.chats.values())
                     if media_scope_jids is None
                     else [
-                        chat for key, chat in self.chats.items()
+                        chat for key, chat in list(self.chats.items())
                         if self._normalize_jid(chat.get("remoteJid") or key) in media_scope_jids
                     ]
                 )
@@ -2336,10 +2360,17 @@ class SyncMixin:
     #:
     #: Five per round against a 60 s poll is 300 chats an hour, so an account
     #: the size of that report is fully re-verified in about the hour this
-    #: bounds staleness to — at a fixed cost per round however large the
-    #: account grows, which is the property a full sweep does not have.
+    #: bounds staleness to. Past that the per-round budget grows with the
+    #: account (see stale_recheck_budget), up to a cap, so the cost per round
+    #: stays bounded, which a full sweep is not.
     _STALE_RECHECK_AFTER = 60 * 60
     _STALE_RECHECK_PER_ROUND = 5
+    #: Floor above. The budget grows with the account (issue 1239):
+    #: ceil(chats * poll / _STALE_RECHECK_AFTER) per round, so the one-hour
+    #: bound no longer stops holding past 300 chats. The cap keeps one round
+    #: from starting an unbounded burst of get-messages (3,600 chats at 60 s).
+    _STALE_RECHECK_MAX_PER_ROUND = 60
+    _STALE_RECHECK_POLL_SECONDS = 60
 
     def _note_chat_verified_now(self, remote_jid: str, started_at=None) -> None:
         """Record that get-messages actually ran for this chat, just now.
@@ -2467,7 +2498,13 @@ class SyncMixin:
                 # the test stubs that bind this method answer any unknown
                 # attribute with a lambda — see the _verified_activity guard
                 # above for the same hazard.
-                SyncMixin._STALE_RECHECK_PER_ROUND,
+                _stale_recheck_budget(
+                    len(getattr(self, "chats", {}) or {}),
+                    SyncMixin._STALE_RECHECK_POLL_SECONDS,
+                    SyncMixin._STALE_RECHECK_AFTER,
+                    SyncMixin._STALE_RECHECK_PER_ROUND,
+                    SyncMixin._STALE_RECHECK_MAX_PER_ROUND,
+                ),
                 SyncMixin._STALE_RECHECK_AFTER,
             ))
             for jid, chat in skipped_chats:

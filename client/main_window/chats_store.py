@@ -14,6 +14,7 @@ import time
 import wx
 from main_window.chat_aliases import learn_snapshot_alias
 from core.jid_alias_guard import retire_cross_self_aliases
+from core.group_jid import is_legacy_hyphenated_group
 from core.sync_lifecycle import capture_sync_context, sync_context_is_current
 from core.conversation_view import conversation_in_view
 from core.chat_contact_names import learn_chat_names
@@ -299,6 +300,12 @@ class ChatsStoreMixin:
             # above hands B the full _MAX_PHONE_HISTORY_REQUESTS budget to
             # spend on them.
             self._opened_conversations = set()
+            # Unsent drafts of the previous account, in memory (the sealed
+            # copy goes with the system_metadata table below).
+            discard_drafts = getattr(getattr(self, "conversations_panel", None),
+                                     "discard_message_drafts", None)
+            if callable(discard_drafts):
+                discard_drafts()
             # Media whose CDN URL answered 403/410, keyed by message id. Same
             # family as everything above and the last member of it: the ids
             # belong to the previous account's messages, and the file outlives
@@ -1545,6 +1552,8 @@ class ChatsStoreMixin:
                 cand_chat = chats.get(cand_jid)
                 if cand_chat is None:
                     continue
+                if is_legacy_hyphenated_group(cand_jid):
+                    continue
                 cand_digits = cand_jid.split("@", 1)[0]
                 records = cand_chat.get("messages", {}).get("messages", {}).get("records", [])
                 # Same shape as _redirect_self_chat_artifact()'s own test, and
@@ -1831,8 +1840,9 @@ class ChatsStoreMixin:
     def save_data(self, chats, contacts):
         """Write chat+contact data to SQLite via DatabaseBridge.
 
-        Protected by _save_lock so concurrent callers never write at the
-        same time.  Replaces the old messages.dat blob with a transactional
+        Protected by _data_save_lock so concurrent callers never write at the
+        same time. Not the settings' _save_lock: a database write can last
+        seconds, and saving a setting from the UI thread would wait for it.  Replaces the old messages.dat blob with a transactional
         full-state import.
         """
         # Root-level safety net: save_data() is reachable from several
@@ -1845,7 +1855,7 @@ class ChatsStoreMixin:
         if not hasattr(self, "db") or self.db is None:
             logging.warning("[save_data] Called before self.db exists — skipping.")
             return
-        with self._save_lock:
+        with self._data_save_lock:
             try:
                 lid_to_phone = getattr(self, "_lid_to_phone", {})
                 unresolvable_lids = list(getattr(self, "_unresolvable_lids", set()))

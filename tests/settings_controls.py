@@ -38,16 +38,25 @@ CLIENT = pathlib.Path(__file__).resolve().parents[1] / "client"
 DIALOGS = CLIENT / "ui" / "dialogs"
 
 #: The settings dialog and the windows it opens.
+#: Mixins of a window of their own, not of the settings dialog: their
+#: controls share that window. Hand-kept like FILES; any other ``*Mixin`` is
+#: read as part of SettingsDialog.
+MIXIN_WINDOWS = {"TranslationLocalModelsMixin": "TranslationSettingsDialog",
+                 "NoiseModelSectionMixin": "NoiseReducerDialog"}
+
 FILES = (
     "settings_dialog.py", "settings_pages.py", "shortcuts_tab.py", "shortcut_capture.py",
-    "ai_settings_page.py", "translation_settings.py", "status_audience_dialog.py", "common_groups_tab.py",
+    "ai_settings_page.py", "ai_local_provider_dialog.py", "translation_settings.py", "translation_local_models.py",
+    "live_translation.py",
+    "status_audience_dialog.py", "common_groups_tab.py",
     "whatsapp_privacy_panel.py", "whatsapp_profile_panel.py",
     "transcription_background.py", "transcription_cache.py", "transcription_external.py",
     "transcription_model_marks.py", "transcription_options.py", "transcription_precision.py",
     "transcription_queue.py", "transcription_result_field.py", "transcription_reuse.py",
     "transcription_tab.py", "transcription_whisper_cpp.py", "transcription_windows.py",
-    "advanced_tab.py", "ai_auto_options.py", "ai_kinds_options.py", "reading_position_options.py",
-    "noise_reducer_dialog.py", "noise_model_section.py",
+    "advanced_tab.py", "ai_auto_options.py", "ai_kinds_options.py", "ai_usage_options.py", "ai_routes_options.py", "reading_position_options.py", "message_reading_options.py", "message_row_order_dialog.py", "copy_format_options.py", "copy_format_dialog.py",
+    "noise_reducer_dialog.py", "noise_model_section.py", "noise_reducer_options.py", "voice_recording_options.py", "font_scale_options.py", "appearance_options.py", "status_bar_options.py", "tray_restore_focus_options.py",
+    "neteq_component_dialog.py", "vb_chat_announcement_dialog.py",
 )
 
 LABELLED = {"Button", "CheckBox", "RadioButton", "ToggleButton", "RadioBox", "StaticText",
@@ -90,7 +99,9 @@ def _module_constants():
 def _ctor(node):
     if isinstance(node, ast.Call):
         func = node.func
-        return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        # core/type_ahead_controls.py: the same control as its wx base.
+        return name.removeprefix("TypeAhead")
     return ""
 
 
@@ -146,12 +157,13 @@ class _Source:
         trees = {f: ast.parse((DIALOGS / f).read_text(encoding="utf-8")) for f in FILES}
         panels = {n.name for t in trees.values() for n in t.body if isinstance(n, ast.ClassDef)
                   and not any("Dialog" in ast.unparse(b) for b in n.bases)}
+        owners = MIXIN_WINDOWS
         for filename, tree in trees.items():
             constants = {t.id: node.value for node in tree.body if isinstance(node, ast.Assign)
                          for t in node.targets if isinstance(t, ast.Name)}
             for cls in [n for n in tree.body if isinstance(n, ast.ClassDef)]:
-                namespace = (SETTINGS if cls.name == SETTINGS or cls.name.endswith("Mixin")
-                             else cls.name)
+                namespace = owners.get(cls.name) or (
+                    SETTINGS if cls.name == SETTINGS or cls.name.endswith("Mixin") else cls.name)
                 for func in [n for n in cls.body if isinstance(n, ast.FunctionDef)]:
                     self._read_function(filename, namespace, func, constants, panels)
 

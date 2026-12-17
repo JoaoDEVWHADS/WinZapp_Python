@@ -10,6 +10,7 @@ transcribed, a missing Whisper leaves markers and is said, cancelling drops the
 summary. No window is built: wx goes to a fake module, the result window to a
 recorder and the transcription worker runs inline.
 """
+import re
 import threading
 from types import SimpleNamespace as NS
 
@@ -22,6 +23,7 @@ from ui.conversation_panel import summary_voice as voice
 from ui.conversation_panel.ai_actions import AIActionsMixin
 from ui.conversation_panel.bulk_transcription import BulkTranscriptionMixin
 from ui.conversation_panel.summary_actions import SummaryActionsMixin
+from ui.conversation_panel.summary_visual import SummaryVisualMixin
 from ui.conversation_panel.summary_voice import SummaryVoiceMixin
 from core.ai_media.summary_voice_choice import VoiceChoice
 
@@ -32,6 +34,9 @@ TEXTS = {"ai_summary_left_out": "in {count} left {left_out}",
          "ai_summary_voice_failed": "failed {count}",
          "ai_summary_voice_over_limit": "over {count} of {limit}",
          "ai_summary_voice_progress": "voice {index}/{total}",
+         "ai_summary_visual_progress": "visual {index}/{total}",
+         "ai_summary_visual_not_described": "not described {count}",
+         "ai_summary_visual_over_limit": "visual over {count} of {limit}",
          "datetime_fmt": "%H:%M"}
 
 
@@ -82,9 +87,9 @@ class Dialog:
     made = []
 
     def __init__(self, panel, identity, kind, locked, config, app, loader, mime, notice="",
-                 preconsented=False):
+                 preconsented=False, parts=()):
         self.args = NS(identity=identity, kind=kind, locked=locked, notice=notice, loader=loader, mime=mime,
-                       preconsented=preconsented)
+                       preconsented=preconsented, parts=parts)
         self.disposed = self.destroyed = False
         Dialog.made.append(self)
         panel.events.append("result window")
@@ -139,7 +144,7 @@ class ProgressWindow:
         self.panel.events.append("progress window closed")
 
 
-class Panel(SummaryActionsMixin, SummaryVoiceMixin):
+class Panel(SummaryActionsMixin, SummaryVoiceMixin, SummaryVisualMixin):
     _bulk_transcription_running = BulkTranscriptionMixin._bulk_transcription_running
 
     def __init__(self, store, config=None):
@@ -238,6 +243,12 @@ def audio(number):
             "message": {"audioMessage": {}}}
 
 
+def picture(number, caption=""):
+    inner = {"caption": caption} if caption else {}
+    return {"key": {"remoteJid": JID, "id": f"id{number}", "fromMe": False}, "messageType": "imageMessage",
+            "message": {"imageMessage": inner}}
+
+
 SEPARATOR = {"_type": "unread_separator", "count": 2}
 
 
@@ -264,9 +275,10 @@ def panel(wx, monkeypatch):
     Dialog.made = []
     the_panel = Panel(store)
 
-    def ask_consent(parent, i18n, app, config, providers, kind, locked, valid=lambda: True, track=None):
+    def ask_consent(parent, i18n, app, config, providers, kind, locked, valid=lambda: True, track=None,
+                    text=None):
         the_panel.events.append("consent")
-        the_panel.consents.append(NS(providers=providers, kind=kind, locked=locked, valid=valid))
+        the_panel.consents.append(NS(providers=providers, kind=kind, locked=locked, valid=valid, text=text))
         return the_panel.consent_answer
     monkeypatch.setattr(dialog_module, "ask_consent", ask_consent)
     return the_panel
@@ -473,12 +485,25 @@ class TestSummarizing:
 
     def test_nothing_unread_says_so_and_opens_nothing(self, panel):
         panel._on_summary_action()
-        assert panel.spoken == ["ai_summary_not_available"] and Dialog.made == []
+        assert panel.spoken == ["ai_summary_nothing"] and Dialog.made == []
 
     def test_no_provider_says_so_and_opens_nothing(self, panel):
         panel.store.keys = set()
         panel._on_summarize_messages([text(1)])
-        assert panel.spoken == ["ai_summary_not_available"] and Dialog.made == []
+        assert panel.spoken == ["ai_summary_no_provider"] and Dialog.made == []
+
+    def test_the_unread_shortcut_names_the_missing_provider_not_a_lack_of_messages(self, panel):
+        with_unread(panel)
+        panel.store.keys = set()
+        panel._on_summary_action()
+        assert panel.spoken == ["ai_summary_no_provider"] and Dialog.made == []
+
+    def test_with_the_ai_switched_off_it_says_so_and_opens_nothing(self, panel):
+        with_unread(panel)
+        panel._config = {"enabled": False, "order": ["gemini"], "disabled": []}
+        panel._on_summary_action()
+        panel._on_summarize_messages([text(1)])
+        assert panel.spoken == ["ai_summary_off", "ai_summary_off"] and Dialog.made == []
 
     def test_messages_without_content_say_there_is_nothing(self, panel):
         reaction = {"key": {"id": "r", "remoteJid": JID}, "messageType": "reactionMessage", "message": {}}
@@ -531,6 +556,60 @@ class TestSummarizing:
         with caplog.at_level("DEBUG"):
             panel._on_summary_action()
         assert "secret" not in caplog.text
+
+
+class TestSeveralRequests:
+    """The opt-in hierarchical summary (core/ai_media/summary_parts.py): off by
+    default, announced in the consent, and never more requests than announced."""
+
+    @staticmethod
+    def long_rows(count):
+        return [text(n, "w" * 1000) for n in range(count)]
+
+    @staticmethod
+    def on(panel):
+        panel._config = {"enabled": True, "order": ["gemini"], "disabled": [], "summary_hierarchy": True}
+
+    def test_off_by_default_the_old_cut_and_its_notice_stay(self, panel):
+        panel._on_summarize_messages(self.long_rows(60))
+        dialog = Dialog.made[0]
+        assert dialog.args.parts == () and dialog.args.notice.startswith("in ")
+        assert all(consent.text is None for consent in panel.consents)
+
+    def test_on_a_long_backlog_goes_in_parts_and_the_consent_says_how_many(self, panel):
+        self.on(panel)
+        panel._on_summarize_messages(self.long_rows(40))
+        dialog = Dialog.made[0]
+        assert 1 < len(dialog.args.parts) <= 6
+        assert "ai_summary_parts_notice" in dialog.args.notice
+        assert " left " not in dialog.args.notice  # all 40 fit in the parts
+        assert "ai_summary_parts_consent" in panel.consents[0].text
+        assert dialog.args.loader(None).decode().count("\n") == 39  # the follow-up fallback
+
+    def test_beyond_the_ceiling_the_oldest_are_left_out_and_said(self, panel):
+        self.on(panel)
+        panel._on_summarize_messages(self.long_rows(100))
+        dialog = Dialog.made[0]
+        assert len(dialog.args.parts) == 6
+        kept, left = map(int, re.search(r"in (\d+) left (\d+)", dialog.args.notice).groups())
+        assert kept + left == 100 and left > 0  # the newest are kept, the rest is counted
+
+    def test_a_backlog_that_fits_one_request_makes_one_and_asks_the_usual(self, panel):
+        self.on(panel)
+        panel._on_summarize_messages([text(n) for n in range(5)])
+        assert Dialog.made[0].args.parts == () and panel.consents[0].text is None
+
+    def test_a_backlog_that_only_looked_small_is_cut_not_sent_unannounced(self, panel):
+        self.on(panel)
+        rows = self.long_rows(40)
+        panel._open_summary(rows, JID, None, NS(texts={}), True, False)  # the consent did not say so
+        assert Dialog.made[0].args.parts == ()
+
+    def test_declining_the_consent_sends_nothing(self, panel):
+        self.on(panel)
+        panel.consent_answer = False
+        panel._on_summarize_messages(self.long_rows(40))
+        assert Dialog.made == [] and panel.spoken == ["ai_summary_cancelled"]
 
 
 class TestFromTheList:
@@ -970,3 +1049,70 @@ class TestBusyBeforeConsent:
         panel._on_summarize_messages([text(1), stored_voice(audio(2), "hola")])
         assert len(panel.consents) == 1 and len(Dialog.made) == 1
         assert panel.spoken == []
+
+
+class TestPicturesAndVideos:
+    """The pictures and videos step (summary_visual.py) inside the summary flow: the stubs
+    stand for the provider chain, the consent window and the worker."""
+
+    @staticmethod
+    def planned(panel, rows, kinds=("image",), granted=("image",), described=None, over=0):
+        from ui.conversation_panel import summary_visual as sv
+        sv.ai_config = NS(chain=lambda config, kind, has_key, prefer=None: ["gemini"],
+                          models_for=lambda config, kind: {"gemini": "m"}, endpoints=lambda config: {},
+                          has_local=lambda providers: False)
+        panel._summary_visual_plan = lambda messages, jid, config: (rows, over, list(kinds))
+        panel._summary_visual_consent = lambda app, config, jid, wanted: (
+            panel.events.append(f"visual consent {list(wanted)}") or set(granted))
+        panel._summary_visual_worker = lambda run, announce: run.outcome.visuals.update(described or {})
+
+    def test_the_description_replaces_the_marker_in_the_transcript(self, panel):
+        rows = [picture(2)]
+        self.planned(panel, rows, described={"id2": "a cat on a sofa"})
+        panel._on_summarize_messages([text(1), rows[0]])
+        body = Dialog.made[0].args.loader(None).decode()
+        assert body.splitlines()[1] == "Open chat name: [Image: a cat on a sofa]"
+        assert Dialog.made[0].args.notice == ""
+        assert ProgressWindow.made[0].statuses == ["visual 1/1"]
+
+    def test_the_caption_is_kept_next_to_the_description(self, panel):
+        rows = [picture(2, "look")]
+        self.planned(panel, rows, described={"id2": "a cat"})
+        panel._on_summarize_messages([rows[0]])
+        assert Dialog.made[0].args.loader(None).decode().splitlines()[0] == "Open chat name: [Image: a cat] look"
+
+    def test_nothing_to_describe_asks_nothing_and_opens_no_window(self, panel):
+        self.planned(panel, [])
+        panel._on_summarize_messages([text(1), picture(2)])
+        assert not any(event.startswith("visual consent") for event in panel.events)
+        assert ProgressWindow.made == []
+        assert "[Image]" in Dialog.made[0].args.loader(None).decode()
+
+    def test_declining_never_cancels_the_summary_and_the_marker_stays(self, panel):
+        rows = [picture(2)]
+        self.planned(panel, rows, granted=())
+        panel._on_summarize_messages([text(1), rows[0]])
+        assert ProgressWindow.made == []
+        assert "[Image]" in Dialog.made[0].args.loader(None).decode()
+        assert Dialog.made[0].args.notice == "not described 1"
+
+    def test_the_text_consent_comes_first_and_the_picture_consent_after_it(self, panel):
+        rows = [picture(2)]
+        self.planned(panel, rows, described={"id2": "x"})
+        panel.consent_answer = False
+        panel._on_summarize_messages([text(1), rows[0]])
+        assert Dialog.made == [] and not any(e.startswith("visual consent") for e in panel.events)
+
+    def test_pictures_over_the_limit_are_said(self, panel):
+        rows = [picture(2)]
+        self.planned(panel, rows, described={"id2": "x"}, over=3)
+        panel._on_summarize_messages([rows[0]])
+        assert Dialog.made[0].args.notice == "visual over 3 of 10"
+
+
+@pytest.fixture(autouse=True)
+def _restore_visual_config():
+    from core.ai_media import config as real
+    from ui.conversation_panel import summary_visual as sv
+    yield
+    sv.ai_config = real

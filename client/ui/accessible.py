@@ -91,6 +91,25 @@ class AccessibleAltShortcutButton(wx.Accessible):
         return (wx.ACC_OK, self._shortcut if self._shortcut is not None else f"Alt+{self._letter}")
 
 
+class AccessibleReorderButton(wx.Accessible):
+    """Reports the key that moves an item of a reorderable list (Alt+Up Arrow /
+    Alt+Down Arrow by default) as the shortcut of its Move up / Move down
+    button, as the user configured it and in the app's language.
+
+    `shortcut` is the announced fallback (i18n "accessible_alt_up" /
+    "accessible_alt_down"), used only when no main window can say: NVDA reads
+    whatever GetKeyboardShortcut() returns verbatim.
+    """
+
+    def __init__(self, shortcut_id, shortcut):
+        super().__init__()
+        self.shortcut_id = shortcut_id
+        self.shortcut = shortcut
+
+    def GetKeyboardShortcut(self, childId):
+        return (wx.ACC_OK, accessible_shortcut(self, self.shortcut, (self.shortcut_id,)))
+
+
 class AccessibleSearchInConversation(wx.Accessible):
     """Reports Ctrl+Shift+F as the keyboard shortcut for the search-in-conversation button."""
 
@@ -182,10 +201,19 @@ class AccessibleRecordVoiceMessage(wx.Accessible):
 
 
 class AccessibleSaveAs(wx.Accessible):
-    """Reports Ctrl+Shift+S as the keyboard shortcut for the Save-As button."""
+    """Reports Ctrl+S as the keyboard shortcut for the Save-As button."""
 
     def GetKeyboardShortcut(self, childId):
-        return (wx.ACC_OK, accessible_shortcut(self, "Ctrl+Shift+S", ('messages.ID_CTRL_SHIFT_S', 'status.ID_CTRL_SHIFT_S', 'media.ID_CTRL_SHIFT_S')))
+        return (wx.ACC_OK, accessible_shortcut(self, "Ctrl+S", ('messages.ID_CTRL_SHIFT_S', 'status.ID_CTRL_SHIFT_S', 'media.ID_CTRL_SHIFT_S')))
+
+
+class AccessibleStarredActivate(wx.Accessible):
+    """Reports Ctrl+Enter (whatever the person set under Shortcuts) as the
+    shortcut of the starred messages windows' "Play audio or open the file"
+    button."""
+
+    def GetKeyboardShortcut(self, childId):
+        return (wx.ACC_OK, accessible_shortcut(self, "Ctrl+Enter", ('starred.activate',)))
 
 
 class AccessibleDescribeButton(wx.Accessible):
@@ -533,24 +561,27 @@ class AccessibleRecordingVolumeSlider(wx.Accessible):
 
 
 class AccessibleAudioSlider(wx.Accessible):
+    """The playback slider: named "Audio progress", its value the full spoken
+    position, e.g. "1 minute and 40 seconds of 2 minutes and 29 seconds".
+
+    NVDA reads the value from GetValue() verbatim (the native trackbar would
+    say a bare percentage), so the sentence is built in the app's language by
+    core.spoken_duration. Asked on demand, it is always current; seeks send a
+    value-change event (ConversationPanel's _notify_audio_progress_changed).
+    """
+
     def __init__(self, conversations_panel):
         super().__init__()
         self._panel = conversations_panel
 
     def GetName(self, childId):
-        panel = self._panel
-        i18n = panel.main_window.i18n
-        if panel._audio_stream is not None and panel._audio_stream_duration > 0:
-            try:
-                pos = panel._audio_stream.get_position()
-                total = panel._audio_stream.get_length()
-                current_secs = int(pos / total * panel._audio_stream_duration) if total > 0 else 0
-            except Exception:
-                current_secs = 0
-            current_str = panel._format_duration(current_secs)
-            total_str = panel._format_duration(panel._audio_stream_duration)
-            return (wx.ACC_OK, f"{current_str} {i18n.t('of')} {total_str}")
-        return (wx.ACC_OK, "")
+        return (wx.ACC_OK, self._panel.main_window.i18n.t("audio_progress_label"))
+
+    def GetValue(self, childId):
+        try:
+            return (wx.ACC_OK, self._panel.audio_progress_spoken())
+        except Exception:
+            return (wx.ACC_OK, "")
 
 
 class MockListEvent:
@@ -562,7 +593,7 @@ class MockListEvent:
         pass
 
 
-class CompatListBoxMessagesCtrl(wx.ListBox):
+class CompatListBoxMessagesCtrl(wx.ListBox):  # no type-ahead: rows are message text
     """
     Subclass of wx.ListBox that mimics the wx.ListCtrl API used elsewhere in
     the messages list code.
@@ -724,6 +755,10 @@ class CompatListBoxMessagesCtrl(wx.ListBox):
 
     def GetFirstSelected(self):
         return self.GetSelection()
+
+    def GetSelectedItemCount(self):
+        """One row is selected at a time on this single-selection control."""
+        return 0 if self.GetSelection() == wx.NOT_FOUND else 1
 
     def Bind(self, event_type, handler, *args, **kwargs):
         if event_type == wx.EVT_LIST_ITEM_ACTIVATED:

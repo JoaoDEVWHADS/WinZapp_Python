@@ -31,12 +31,13 @@ class _FakeDB:
     def __init__(self):
         self.written = []
 
-    def insert_message(self, jid, msg):
+    def queue_message_status(self, jid, msg):
         self.written.append((jid, msg.get("key", {}).get("id")))
 
 
 class _Win:
     on_message_status_update = MainWindow.on_message_status_update
+    _is_status_stale = staticmethod(MainWindow._is_status_stale)
 
     def __init__(self, show_status=True, row_refresh_works=True):
         self.chats = {}

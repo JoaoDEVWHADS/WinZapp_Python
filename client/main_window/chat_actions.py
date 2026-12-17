@@ -9,6 +9,7 @@ import logging
 import threading
 import time
 import wx
+from core import deleted_chats
 from core.jid_device import strip_device_suffix
 from core.pinned_chat_order import sync_pinned_order
 from core.sync_lifecycle import capture_sync_context, sync_context_is_current
@@ -23,6 +24,15 @@ from core.api_client import (
     api_get,
     api_post,
 )
+
+
+def sends_chat_delete(jid: str, uses_neonize: bool) -> bool:
+    """Whether deleting `jid` in WinZapp is also sent to the phone.
+
+    A group is kept local-only on WPPConnect: its server-side delete exits the
+    group first. Neonize sends the deleteChat app state notice instead, which
+    only removes the conversation from the phone's chat list."""
+    return uses_neonize or not jid.endswith("@g.us")
 
 
 class ChatActionsMixin:
@@ -550,8 +560,19 @@ class ChatActionsMixin:
     def is_chat_deleted(self, jid: str) -> bool:
         return jid in self._deleted_chats
 
+    def restore_deleted_chat(self, jid: str) -> bool:
+        """Lift the "deleted" mark of every form of *jid*'s person: a new
+        message, or the user opening the conversation again, brings it back
+        whichever form it was deleted under (core/deleted_chats.py). True when
+        a mark was lifted."""
+        return deleted_chats.restore(self, jid)
+
     def delete_chat_local(self, jid: str):
         self._forget_chat_lock(jid)
+        forget_draft = getattr(getattr(self, "conversations_panel", None),
+                               "forget_message_draft", None)
+        if callable(forget_draft):
+            forget_draft(jid)
         if jid not in self._deleted_chats:
             self._deleted_chats.add(jid)
         if jid.endswith("@s.whatsapp.net"):
@@ -670,10 +691,19 @@ class ChatActionsMixin:
             starred_cutoffs[jid] = cutoff
             self.save_settings()
 
+    def deletes_group_on_phone(self) -> bool:
+        """True when deleting a group chat is also sent to the phone.
+
+        Only on Neonize, where the delete is an app-state notice (deleteChat)
+        that removes the conversation from the chat list and leaves the
+        membership alone. WPPConnect's own delete exits the group first, so
+        there a group is only ever deleted locally."""
+        return sends_chat_delete("x@g.us", self._uses_neonize())
+
     def delete_chat(self, jid: str):
-        """Delete chat locally and sync to WPPConnect API."""
+        """Delete chat locally and sync to the server (a group on Neonize only)."""
         self.delete_chat_local(jid)
-        if jid.endswith("@g.us"):
+        if not sends_chat_delete(jid, self._uses_neonize()):
             # NEVER send delete-chat for a group.  WhatsApp has no concept of
             # "delete this group conversation but stay in it": its internal
             # sendDelete on a group you are still a member of exits the group
@@ -681,6 +711,9 @@ class ChatActionsMixin:
             # list found themselves removed from groups.  Deleting a group is
             # therefore local-only here; leaving is a separate, explicit action
             # (leave_group / the "Sair do grupo" menu item).
+            # The Neonize engine is the exception (sends_chat_delete): its
+            # delete-chat is only the app state notice that removes the
+            # conversation from the phone's list, and never leaves the group.
             logging.info("[delete_chat] %s is a group — deleting locally only "
                          "(a server-side delete would leave the group).", jid)
             return
@@ -767,43 +800,58 @@ class ChatActionsMixin:
 
         return jid.replace("@s.whatsapp.net", "@c.us")
 
-    def send_typing_status(self, jid: str, value: bool, is_group: bool = False):
-        """Notify WPPConnect that the user started or stopped typing."""
+    def _post_chat_state(self, kind: str, jid: str, value: bool, is_group: bool):
+        """One typing/recording state to the server, on its own thread."""
         def _api():
             phone = self._resolve_jid_for_chat_state(jid)
-            url = f"{self.wpp_server}:{self.wpp_port}/api/{self.token}/typing"
+            url = f"{self.wpp_server}:{self.wpp_port}/api/{self.token}/{kind}"
             headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+            payload = {"phone": phone, "value": value, "isGroup": is_group}
+            if kind == "recording":
+                payload["duration"] = 0
             try:
-                r = api_post(
-                    url,
-                    json={"phone": phone, "value": value, "isGroup": is_group},
-                    headers=headers,
-                    timeout=10,
-                )
+                r = api_post(url, json=payload, headers=headers, timeout=10)
                 if not r.ok:
-                    logging.warning("[send_typing_status] API error %s: %s", r.status_code, r.text)
+                    logging.warning("[send_%s_status] API error %s: %s", kind, r.status_code, r.text)
             except Exception as exc:
-                logging.warning("[send_typing_status] Request failed: %s", exc)
+                logging.warning("[send_%s_status] Request failed: %s", kind, exc)
         threading.Thread(target=_api, daemon=True).start()
 
+    def _chat_state_keepalive(self):
+        keepalive = getattr(self, "_chatstate_keepalive", None)
+        if keepalive is None:
+            from core.chatstate_keepalive import ChatStateKeepalive
+
+            def send(kind, jid, active, is_group):
+                if getattr(self, "_shutting_down", False):
+                    return
+                self._post_chat_state(kind, jid, active, is_group)
+
+            keepalive = self._chatstate_keepalive = ChatStateKeepalive(send, wx.CallLater)
+        return keepalive
+
+    def _send_chat_state(self, kind: str, jid: str, value: bool, is_group: bool):
+        self._post_chat_state(kind, jid, value, is_group)
+        keepalive = self._chat_state_keepalive()
+        if value:
+            keepalive.start(kind, jid, is_group)
+        else:
+            keepalive.stop(kind)
+
+    def send_typing_status(self, jid: str, value: bool, is_group: bool = False):
+        """Notify the server that the user started or stopped typing; while
+        keys keep arriving it is repeated (note_typing_activity)."""
+        self._send_chat_state("typing", jid, value, is_group)
+
+    def note_typing_activity(self, jid: str, is_group: bool = False):
+        """A keystroke in the message box: keeps "typing" alive, or brings it
+        back after it went idle."""
+        self._chat_state_keepalive().touch("typing", jid, is_group)
+
     def send_recording_status(self, jid: str, value: bool, is_group: bool = False):
-        """Notify WPPConnect that the user started or stopped recording audio."""
-        def _api():
-            phone = self._resolve_jid_for_chat_state(jid)
-            url = f"{self.wpp_server}:{self.wpp_port}/api/{self.token}/recording"
-            headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
-            try:
-                r = api_post(
-                    url,
-                    json={"phone": phone, "duration": 0, "value": value, "isGroup": is_group},
-                    headers=headers,
-                    timeout=10,
-                )
-                if not r.ok:
-                    logging.warning("[send_recording_status] API error %s: %s", r.status_code, r.text)
-            except Exception as exc:
-                logging.warning("[send_recording_status] Request failed: %s", exc)
-        threading.Thread(target=_api, daemon=True).start()
+        """Notify the server that the user started or stopped recording audio;
+        repeated until stopped."""
+        self._send_chat_state("recording", jid, value, is_group)
 
     def _is_cleared_message(self, jid: str, msg: dict) -> bool:
         """

@@ -9,13 +9,14 @@ import logging
 import threading
 import time
 import wx
-from core import channel_invites
+from core import bind_census, channel_invites, group_invites, ui_census, ui_latency
 from core.chat_row_text import name_with_unread, unread_position
 from core.conversation_view import ARCHIVED
 from core.listed_chats import channels_listed, is_listed_chat
 from core.unsaved_contact_marker import marked_chat_name
 from core.pinned_chat_order import canonical_pin_jid, keep_pinned_order, pinned_chat_ranks
 from core.view_once import VIEW_ONCE_UNAVAILABLE_TYPE
+from core.sticker_sound import label_key
 from core.commerce import (
     ORDER_MESSAGE_TYPE, ORDER_UPDATE_MESSAGE_TYPE, PRODUCT_MESSAGE_TYPE,
     message_label as commerce_message_label,
@@ -32,9 +33,10 @@ from core.utils import (
     format_number,
     is_phone_like,
     is_voice_message,
-    looks_like_binary_blob,
+    has_binary_signature,
     normalize_for_search,
     video_label,
+    video_seconds,
     plan_row_updates,
 )
 from core.locale_format import (
@@ -504,7 +506,9 @@ class ChatListMixin:
             else:
                 self.locked_conversations_panel.set_all_chats([], [])
 
-        if self.IsShown():
+        # The Chats buffer speaks ListCtrl rows but opens chats_list[row].
+        # Keep them aligned even before the window is first shown.
+        if self.IsShown() or self._virtual_buffer_enabled():
             self.add_chats_to_ui()
         # Refresh title whenever chat list / unread counts change.
         # Tray tooltip is only refreshed while the window is hidden — when
@@ -619,11 +623,23 @@ class ChatListMixin:
                     logging.warning(
                         "[ui-watchdog] UI thread responsive again after %.1fs.",
                         time.monotonic() - t0)
+                else:
+                    # Answered inside the stall threshold, but maybe late
+                    # enough for a screen reader to speak late (#992).
+                    elapsed_ping = time.monotonic() - t0
+                    ui_latency.ping_stats.add(elapsed_ping)
+                    ui_latency.ping_reporter.record(elapsed_ping)
                 time.sleep(self._UI_WATCHDOG_INTERVAL)
 
         threading.Thread(target=_loop, daemon=True, name="ui-watchdog").start()
         logging.info("[ui-watchdog] started (ping every %.0fs, stall threshold %.0fs).",
                      self._UI_WATCHDOG_INTERVAL, self._UI_WATCHDOG_STALL_SECONDS)
+        # A count of windows and handles every ten minutes (#992): a number
+        # that climbs with the hours names what leaks.
+        bind_census.install(wx)
+        ui_census.start_census(
+            lambda: getattr(self, "_shutting_down", False),
+            wx.CallAfter, wx.GetTopLevelWindows, accessible_base=wx.Accessible)
 
     # Longer than the 300 ms used for content refreshes: this one only ever
     # repaints *names* that background resolution has just filled in, and a
@@ -903,6 +919,8 @@ class ChatListMixin:
         ORDER_MESSAGE_TYPE, ORDER_UPDATE_MESSAGE_TYPE, PRODUCT_MESSAGE_TYPE,
         # core/channel_invites.py
         "newsletterFollowerInviteMessage", "newsletterAdminInviteMessage",
+        # core/group_invites.py
+        "groupInviteMessage",
     })
 
     @classmethod
@@ -1085,7 +1103,7 @@ class ChatListMixin:
                         elif orig_type == "documentMessage":
                             orig_text = i18n.t("document")
                         elif orig_type == "stickerMessage":
-                            orig_text = i18n.t("sticker")
+                            orig_text = i18n.t(label_key(orig_obj.get("stickerMessage")))
                         elif orig_type == "contactMessage":
                             orig_text = i18n.t("notif_contact")
                         elif orig_type == "locationMessage":
@@ -1136,9 +1154,11 @@ class ChatListMixin:
         if is_call_log(last):
             # Same sentence the conversation row reads (core/call_log.py).
             panel = getattr(self, "conversations_panel", None)
+            people = getattr(self, "call_log_participants_text", None)
             content = call_log_label(
                 last, i18n,
-                panel._format_duration if panel is not None else (lambda _s: ""))
+                panel._format_duration if panel is not None else (lambda _s: ""),
+                people(last, chat.get("remoteJid", "")) if people is not None else "")
         elif (commerce_text := commerce_message_label(last, i18n)) is not None:
             # Same sentence the conversation row reads (core/commerce.py).
             content = commerce_text
@@ -1146,7 +1166,7 @@ class ChatListMixin:
             content = business_message_text(last, i18n)
         elif msg_type == "conversation":
             content = msg_obj.get("conversation") or ""
-            if looks_like_binary_blob(content):
+            if has_binary_signature(content):
                 # Some senders — the official WhatsApp updates account
                 # ("0@s.whatsapp.net") observed live — deliver a message
                 # whose "conversation" text field is itself a raw base64
@@ -1155,7 +1175,7 @@ class ChatListMixin:
                 content = i18n.t("notif_unsupported")
         elif msg_type == "extendedTextMessage":
             content = (msg_obj.get("extendedTextMessage") or {}).get("text", "") or ""
-            if looks_like_binary_blob(content):
+            if has_binary_signature(content):
                 content = i18n.t("notif_unsupported")
             ext = msg_obj.get("extendedTextMessage") or {}
             mentioned = (
@@ -1205,8 +1225,11 @@ class ChatListMixin:
             content = f"{lbl} {dur}".strip()
         elif msg_type == "videoMessage":
             video = msg_obj.get("videoMessage") or {}
-            dur   = _dur(video.get("seconds"))
-            content = f"{video_label(video, i18n)} {dur}"
+            # video_seconds(): a stated 0 means "not stated" (never "0:00"), and a
+            # length WinZapp measured off the file wins, as in the message list.
+            secs = video_seconds(video)
+            content = f"{video_label(video, i18n)} {_dur(secs)}" if secs is not None \
+                else video_label(video, i18n)
         elif msg_type == "imageMessage":
             img     = msg_obj.get("imageMessage") or {}
             caption = (img.get("caption") or "").strip()
@@ -1237,7 +1260,7 @@ class ChatListMixin:
                 parts.append(size_str)
             content = ", ".join(parts)
         elif msg_type == "stickerMessage":
-            content = i18n.t("sticker")
+            content = i18n.t(label_key(msg_obj.get("stickerMessage")))
         elif msg_type == VIEW_ONCE_UNAVAILABLE_TYPE:
             content = i18n.t("view_once_message")
         elif msg_type == "contactMessage":
@@ -1277,6 +1300,8 @@ class ChatListMixin:
         elif msg_type == "listResponseMessage":
             response = msg_obj.get("listResponseMessage") or {}
             content = (response.get("title") or "").strip() or i18n.t("list_reply")
+        elif msg_type in group_invites.INVITE_TYPES:
+            content = group_invites.row_text(i18n, last)
         elif msg_type in channel_invites.INVITE_TYPES:
             # an invitation to follow a channel or to be its admin: the row
             # the conversation shows, not "unsupported message"

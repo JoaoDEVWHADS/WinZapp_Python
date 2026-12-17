@@ -7,7 +7,7 @@ session also has `call_media` (call_media.py, meowcaller): then `call/offer`,
 `call/ensure-ended`, `call/status` and `call/audio/enable` place, answer and
 carry voice and video calls, one-to-one or to a group. Without it (an older
 build) they answer 501, and so do video (without ffmpeg, or a DLL without
-neonize 0007) and group calls (a DLL without 0007), instead of pretending to
+neonize 0006) and group calls (a DLL without 0007), instead of pretending to
 have worked. `call/diagnostics` answers what the
 bridge knows of its call layer (`diagnostics`): WPPConnect's version reads the
 page's VoIP stack, which does not exist here.
@@ -29,6 +29,7 @@ from aiohttp import web
 
 import system_messages
 import msgmap
+import call_log_sync
 import ongoing_calls
 from redaction import redact
 from call_placement_errors import placement_failure
@@ -41,6 +42,8 @@ RING_TTL = 600
 # A call's offer is kept for as long as an answered call may still go on: its
 # end (<terminate>) says neither the group nor whether it was a video call.
 OFFER_TTL = 6 * 3600
+# A linked device may not receive a terminal event from the phone.
+REMOTE_BUSY_TTL = 2 * 60 * 60
 # Past this many seconds from the offer's own time, an incoming call nobody
 # answered is surely over on the caller's side. The call layer keeps such a
 # call open forever when its end never reaches us (an offer delivered from
@@ -344,9 +347,19 @@ def record_finished(s, info, now):
     answered and hung up itself. record_end writes the ones that rang; a call
     already stored (same id) is left as it is. False if nothing was recorded."""
     outcome = finished_outcome(info)
-    if outcome is None or not info.get("id"):
+    if outcome is None or not info.get("id") or info.get("link"):
+        # a call-link call has no chat to file it in (call_links.py)
         return False
     outcome, duration = outcome
+    recorded = _file_finished(s, info, outcome, duration, now)
+    # after the local record: the phone's call history (call_log_sync) waits
+    # for WhatsApp's answer, the chat's record does not
+    call_log_sync.publish(s, info, outcome, duration)
+    return recorded
+
+
+def _file_finished(s, info, outcome, duration, now):
+    """record_finished's record in the chat: False if nothing was stored."""
     chat = msgmap.jid_whatsmeow(info["group"]) if info.get("group") else peer_chat(
         s.db, info.get("peer") or "", getattr(s, "_phone_of_lid", None))
     if not chat or chat.endswith("@broadcast"):
@@ -364,11 +377,21 @@ def record_finished(s, info, now):
     w = system_messages.call_record(
         call_id=info["id"], chat_w=msgmap.jid_wpp(chat), creator_w=creator,
         outcome=outcome, video=info.get("video"), ts=int(info["endedAt"] - duration),
-        duration=duration, from_me=outgoing)
+        duration=duration, from_me=outgoing, participants=info.get("participants") or ())
     return system_messages.store_and_emit(s, chat, w, now)
 
 
-def record_end(s, e, data, was_ringing, now, answered=None):
+def group_unknown(offer, data) -> bool:
+    """A multiparty call (its offer carried <group_info>) whose group was never
+    named, neither by the offer nor by the lobby: it can be a call of any group
+    the caller shares with this account, and filed in the caller's chat it reads
+    as a private call. Reported 2026-12-01: a developers' group call, replayed
+    after the app had been closed, showed up in a private chat. `offer` is
+    Pending.offer_of, `data` the end of the call."""
+    return bool(offer and offer.get("isMultiparty") and not data.get("groupJid"))
+
+
+def record_end(s, e, data, was_ringing, now, answered=None, offer=None):
     """The end of a received call becomes the `call_log` record in the chat (what
     WhatsApp Web shows as "Missed voice call"). `data` is the `end_event`;
     `was_ringing` says whether the offer was still ringing here; `answered` is
@@ -377,6 +400,11 @@ def record_end(s, e, data, was_ringing, now, answered=None):
     from the event. False if nothing was recorded."""
     if data.get("outgoing"):
         return False                    # the client records the calls it placed
+    if group_unknown(offer, data):
+        log.info("multiparty call without a known group: no call record in the caller's chat")
+        return False
+    if answered and answered.get("link"):
+        return False                    # a call link's call has no chat (call_links.py)
     here = answered_outcome(data, answered)
     if here is not None:
         outcome, duration, video = here
@@ -390,10 +418,12 @@ def record_end(s, e, data, was_ringing, now, answered=None):
     chat = call_chat(s.db, e.basicCallMeta, data["groupJid"])
     if not chat:
         return False
+    media = getattr(s, "call_media", None)
     w = system_messages.call_record(
         call_id=data["id"], chat_w=msgmap.jid_wpp(chat), creator_w=creator,
         outcome=outcome, video=data["isVideo"],
-        ts=data["timestamp"] or int(now), duration=data.get("callDuration", 0))
+        ts=data["timestamp"] or int(now), duration=data.get("callDuration", 0),
+        participants=media.participants_of(data["id"]) if media is not None else ())
     return system_messages.store_and_emit(s, chat, w, now)
 
 
@@ -404,7 +434,20 @@ class Pending:
     def __init__(self):
         self._rings = {}
         self._accepted = {}
-        self._offers = {}       # id -> ({"groupJid", "isVideo"}, when)
+        self._offers = {}       # id -> ({"groupJid", "isVideo", "isMultiparty"}, when)
+        self._remote_busy = {}
+        self._remote_lock = threading.Lock()
+
+    def remember_remote_call(self, call_id, now, lifetime=REMOTE_BUSY_TTL):
+        """A live signal from another device using this account."""
+        with self._remote_lock:
+            self._remote_busy[call_id] = max(self._remote_busy.get(call_id, 0), now + lifetime)
+
+    def is_busy_elsewhere(self, call_id, now):
+        with self._remote_lock:
+            self._remote_busy = {key: until for key, until in self._remote_busy.items()
+                                 if until > now}
+            return any(key != call_id for key in self._remote_busy)
 
     def accept(self, call_id, server_ts, now):
         """The CallAccept: someone answered on another device. Our own answer
@@ -424,7 +467,8 @@ class Pending:
         if offer:
             self._offers = {i: t for i, t in self._offers.items() if now - t[1] < OFFER_TTL}
             self._offers[call_id] = ({"groupJid": offer.get("groupJid") or "",
-                                      "isVideo": bool(offer.get("isVideo"))}, now)
+                                      "isVideo": bool(offer.get("isVideo")),
+                                      "isMultiparty": bool(offer.get("isMultiparty"))}, now)
 
     def set_group(self, call_id, group):
         """The group of a call whose offer did not name it."""
@@ -435,11 +479,13 @@ class Pending:
         return True
 
     def offer_of(self, call_id):
-        """{"groupJid", "isVideo"} of the call's offer, or None."""
+        """{"groupJid", "isVideo", "isMultiparty"} of the call's offer, or None."""
         found = self._offers.get(call_id)
         return found[0] if found else None
 
     def forget(self, call_id):
+        with self._remote_lock:
+            self._remote_busy.pop(call_id, None)
         self._rings.pop(call_id, None)
         self._accepted.pop(call_id, None)
         self._offers.pop(call_id, None)
@@ -479,16 +525,32 @@ def register_events(cli, s):
     @cli.event(nev.CallOfferEv)
     def _offer(c, e):
         try:
-            data = offer_event(e, time.time())
-            if not data["id"]:
+            now = time.time()
+            data = offer_event(e, now)
+            call_id = data["id"]
+            if not call_id:
                 return
+            media = getattr(s, "call_media", None)
+            local_call = media.live_call() if media is not None else ""
+            recent = (not data["offerReceivedWhileOffline"]
+                      and 0 < data["timestamp"] <= now
+                      and now - data["timestamp"] < RING_LIMIT)
             if from_this_account(e.basicCallMeta, getattr(s, "me", ""), getattr(s, "lid", "")):
+                if local_call != call_id and recent:
+                    s.ringing_calls.remember_remote_call(call_id, now, RING_LIMIT)
                 own_device_offer(s, data, e.basicCallMeta.callCreator)
                 return
-            s.ringing_calls.remember(data["id"], e.basicCallMeta.callCreator, time.time(), data)
-            media = getattr(s, "call_media", None)
+            if ((local_call and local_call != call_id)
+                    or s.ringing_calls.is_busy_elsewhere(call_id, now)):
+                # Leave the offer on the phone. Never start a watchdog that
+                # would reject it over WhatsApp after a local ring timeout.
+                if media is not None:
+                    media.elsewhere(call_id)
+                return
+            s.ringing_calls.remember(call_id, e.basicCallMeta.callCreator, now, data)
             if media is not None:
-                media.remember_offer(data)
+                media.remember_offer(
+                    data, ongoing_calls.device_jid(e.basicCallMeta.callCreator))
                 ongoing_calls.remember_offer(media, data["id"], e.basicCallMeta.callCreator, data)
             log.info("call received (video=%s group=%s multiparty=%s)",
                      data["isVideo"], data["isGroup"], data["isMultiparty"])
@@ -508,9 +570,22 @@ def register_events(cli, s):
     @cli.event(nev.CallAcceptEv)
     def _answered(c, e):
         try:
-            if e.basicCallMeta.callID:
-                s.ringing_calls.accept(
-                    e.basicCallMeta.callID, msgmap.seconds(e.basicCallMeta.timestamp), time.time())
+            meta = e.basicCallMeta
+            call_id = meta.callID
+            if not call_id:
+                return
+            now = time.time()
+            timestamp = msgmap.seconds(meta.timestamp)
+            s.ringing_calls.accept(call_id, timestamp, now)
+            media = getattr(s, "call_media", None)
+            if media is not None and (media.live_call() == call_id or media.answered_here(call_id)):
+                return
+            sender = _user(getattr(getattr(meta, "from", None), "User", ""))
+            me, lid = getattr(s, "me", ""), getattr(s, "lid", "")
+            own_users = {_user(me), _user(lid)} - {""}
+            if sender in own_users or from_this_account(meta, me, lid):
+                if 0 < timestamp <= now and now - timestamp < RING_LIMIT:
+                    s.ringing_calls.remember_remote_call(call_id, now)
         except Exception:
             log.exception("call answered")
 
@@ -518,7 +593,8 @@ def register_events(cli, s):
     def _end(c, e):
         try:
             data = end_event(e, time.time())
-            data = with_offer(data, s.ringing_calls.offer_of(data["id"]))
+            offer = s.ringing_calls.offer_of(data["id"])
+            data = with_offer(data, offer)
             placed_media = getattr(s, "call_media", None)
             mine = {msgmap.jid_wpp(getattr(s, "me", "") or ""),
                     msgmap.jid_wpp(getattr(s, "lid", "") or "")} - {""}
@@ -540,7 +616,7 @@ def register_events(cli, s):
             log.exception("call end")
             return
         try:
-            record_end(s, e, data, was_ringing, time.time(), answered)
+            record_end(s, e, data, was_ringing, time.time(), answered, offer)
         except Exception:
             log.exception("call record %s", redact(data["id"]))
 
@@ -556,8 +632,10 @@ def diagnostics(media, connected, ringing) -> dict:
 
 def capabilities(media) -> dict:
     """What this session's calls can do (send-capabilities, diagnostics)."""
+    links = getattr(media, "call_links_available", None)
     return {"video": media is not None and getattr(media, "video", None) is not None,
-            "groupCalls": media is not None and bool(getattr(media, "group_calls", False))}
+            "groupCalls": media is not None and bool(getattr(media, "group_calls", False)),
+            "callLinks": callable(links) and bool(links())}
 
 
 def register_routes(r, *, session, ok):
@@ -683,6 +761,20 @@ def register_routes(r, *, session, ok):
     async def status(media, body):
         return ok(status="success", response=media.status(str(body.get("callId") or "")))
 
+    async def audio_transport(media, body):
+        try:
+            descriptor = await in_thread(media.open_audio_transport, body)
+        except LookupError:
+            return error("audio owner not connected", 409)
+        except (ValueError, TypeError):
+            return error("invalid audio owner", 400)
+        except Exception:
+            log.warning("native audio transport unavailable")
+            return error("native audio unavailable", 503)
+        if descriptor is None:
+            return error("native audio unsupported", 501)
+        return ok(status="success", response=descriptor)
+
     async def audio_enable(media, body):
         return ok(status="success", response={"enabled": True})
 
@@ -700,6 +792,7 @@ def register_routes(r, *, session, ok):
     for route, action in (("call/offer", offer), ("call/group/offer", group_offer),
                           ("call/upgrade-video", upgrade_video), ("call/accept", accept),
                           ("call/end", end), ("call/ensure-ended", end),
-                          ("call/status", status), ("call/audio/enable", audio_enable)):
+                          ("call/status", status), ("call/audio/enable", audio_enable),
+                          ("call/audio/transport", audio_transport)):
         r.add_post("/api/{tok}/" + route, media_route(
             action, needs_connection=action is not end))

@@ -11,7 +11,10 @@ import threading
 import time
 import wx
 from main_window.typing_feedback import stop_typing_for_capture
+from ui.conversation_panel.call_capabilities import refresh_call_controls
 from main_window.call_desktop_audio import call_desktop_share_settings, stop_call_desktop_audio
+from main_window.call_translation import stop_call_translation
+from main_window.call_captions import stop_call_captions
 from urllib.parse import quote as _url_quote
 from core.call_logic import (
     active_call_label_key,
@@ -22,7 +25,12 @@ from core.api_client import (
     api_get,
     api_post,
 )
-from core.call_matching import call_event_matches_active
+from core.call_links import call_link_is_voice_only, joined_call_id
+from core.call_matching import (
+    call_event_matches_active,
+    is_terminal_call_event,
+    ringing_calls_ended_by_event,
+)
 from core.call_tone_player import play_call_ended_sound, stop_call_tone, update_call_tone
 from core.call_participants import active_participants_available
 from core.call_voip_errors import VoipUnavailableError, is_voip_init_failure
@@ -34,8 +42,9 @@ from core.call_log import (
     is_call_log_pending,
     refile_call_log,
 )
-from core.audio_devices import enumerate_input_devices
+from core.audio_devices import enumerate_call_output_devices, enumerate_input_devices
 from core.call_media_ownership import valid_media_epoch, retire_media_epoch, is_retired_media_epoch
+from core.type_ahead_controls import TypeAheadComboBox
 
 
 class CallsMixin:
@@ -137,7 +146,7 @@ class CallsMixin:
 
     # A voice call is the one thing in WinZapp that wants the network and the
     # CPU to itself, so the *recurring* background work stands down while one
-    # is up. Bounded on purpose, for the reason in _voice_call_in_progress().
+    # is up. Bounded on purpose, for the reason in _background_work_paused().
     _VOICE_CALL_PAUSE_MAX_SECONDS = 2 * 60 * 60
 
     def _audio_capture_in_progress(self) -> bool:
@@ -146,20 +155,22 @@ class CallsMixin:
         Recording is explicit state: ``_is_recording`` / ``_recording_starting`` /
         ``_recording_system_audio`` on any conversation panel, cleared on every
         stop/cancel/error exit. Checked across the same three panels the rest of
-        the window walks (live, archived, locked).
+        the window walks (live, archived, locked), plus the status panel's
+        voice post.
         """
         for attr in ("conversations_panel", "archived_conversations_panel",
-                     "locked_conversations_panel"):
+                     "locked_conversations_panel", "status_panel"):
             panel = getattr(self, attr, None)
             if panel is None:
                 continue
             if (getattr(panel, "_is_recording", False)
                     or getattr(panel, "_recording_starting", False)
-                    or getattr(panel, "_recording_system_audio", False)):
+                    or getattr(panel, "_recording_system_audio", False)
+                    or getattr(panel, "_dictation_listening", False)):
                 return True
         return False
 
-    def _voice_call_in_progress(self) -> bool:
+    def _background_work_paused(self) -> bool:
         """Is a voice call or an audio capture up, for the purpose of standing
         background work down?
 
@@ -388,7 +399,18 @@ class CallsMixin:
         exclusive_output = bool(audio_settings.get("exclusive_output", False))
         echo_cancellation = bool(audio_settings.get("echo_cancellation", True))
         noise_suppression = bool(audio_settings.get("noise_suppression", False))
+        neural_noise_suppression = bool(audio_settings.get("neural_noise_suppression", False))
         session_name = str(getattr(ws, "instance_name", "") or self.token).split(":", 1)[0]
+        transport = None
+        if bool(getattr(self, "_uses_neonize", lambda: False)()):
+            from core.call_audio_native import NeonizeCallAudioTransport
+            from core.call_audio_transport import SocketIOCallAudioTransport
+            # Capture this account's endpoint; no window access in the worker.
+            url = f"{self.wpp_server}:{self.wpp_port}/api/{self.token}/call/audio/transport"
+            token = self.token
+            transport = NeonizeCallAudioTransport(
+                SocketIOCallAudioTransport(sio, session_name),
+                lambda body: api_post(url, token=token, json=body, timeout=3))
         audio = CallAudioSession(
             sio,
             CallAudioConfig(
@@ -399,8 +421,10 @@ class CallsMixin:
                 exclusive_output=exclusive_output,
                 echo_cancellation=echo_cancellation,
                 noise_suppression=noise_suppression,
+                neural_noise_suppression=neural_noise_suppression,
                 neonize_audio=bool(getattr(self, "_uses_neonize", lambda: False)()),
             ),
+            transport=transport,
         )
         return audio, session_name
 
@@ -462,6 +486,10 @@ class CallsMixin:
             return True
 
         audio = getattr(self, "_call_ring_audio_session", None)
+        logging.info(
+            "[call_audio] session for answer: reuses_ring_monitor=%s epoch_bound=%s",
+            audio is not None,
+            valid_media_epoch((owner or {}).get('media_epoch') or (details or {}).get('media_epoch')))
         if audio is None:
             audio, session_name = self._build_call_audio_session()
         else:
@@ -495,6 +523,11 @@ class CallsMixin:
         self._call_ring_audio_session = None
         logging.info("[call_audio] streams started session=%s", session_name)
         self._call_audio_session = audio
+        # A device on "system default" follows Windows' default during the
+        # call (main_window/default_audio_devices.py); idempotent on a switch.
+        follow = getattr(self, "_start_call_default_device_follow", None)
+        if callable(follow):
+            follow()
         if keep_active_call:
             wx.CallAfter(self._sync_voice_call_bar)
             return True
@@ -510,6 +543,7 @@ class CallsMixin:
             "peer_jid": group_jid or details.get("peer_jid") or "",
             "group_jid": group_jid,
             "is_group": is_group,
+            "translation_group": bool(details.get("translation_group")),
             "name": details.get("name") or "",
             "outgoing": bool(details.get("outgoing", False)),
             "is_video": bool(details.get("is_video", False)),
@@ -546,6 +580,13 @@ class CallsMixin:
         if not keep_call:
             retire_media_epoch(self, (getattr(self, '_active_voice_call', None) or {}).get('media_epoch'))
             stop_call_tone(self)
+            unfollow = getattr(self, "_stop_call_default_device_follow", None)
+            if callable(unfollow):
+                unfollow()
+        if stop_call_translation(self) and keep_call:
+            wx.CallAfter(self.output, self.i18n.t("call_translation_stopped"))
+        if not keep_call:
+            stop_call_captions(self)
         stop_call_desktop_audio(self)
         session = getattr(self, "_call_audio_session", None)
         if session is None:
@@ -590,15 +631,21 @@ class CallsMixin:
         if hasattr(self, "voice_call_window"):
             wx.CallAfter(self._sync_voice_call_bar)
 
-    def _restart_active_voice_call_audio(self):
-        """Apply changed call devices without ending the WhatsApp call."""
+    def _restart_active_voice_call_audio(self, *, refresh_device_list: bool = False):
+        """Apply changed call devices without ending the WhatsApp call.
+
+        ``refresh_device_list`` makes PortAudio enumerate again between the
+        close and the reopen, for a change of Windows' default device
+        (main_window/default_audio_devices.py). Returns whether a switch was
+        started.
+        """
         active = getattr(self, "_active_voice_call", None)
         if (
             not active
             or getattr(self, "_call_audio_session", None) is None
             or getattr(self, "_call_audio_restart_pending", False)
         ):
-            return
+            return False
         self._call_audio_restart_pending = True
 
         def _worker():
@@ -614,6 +661,11 @@ class CallsMixin:
                     # session shares the same sources again (UI thread).
                     share = call_desktop_share_settings(self)
                     self._stop_voice_call_audio(keep_call=True)
+                    if refresh_device_list:
+                        # Only now: the refresh closes every PortAudio stream.
+                        from core.call_audio import sd as portaudio
+                        from core.default_audio_endpoints import refresh_portaudio_devices
+                        refresh_portaudio_devices(portaudio)
                     last_error = None
                     for attempt in range(3):
                         try:
@@ -656,6 +708,7 @@ class CallsMixin:
                     self._call_audio_restart_pending = False
 
         threading.Thread(target=_worker, daemon=True).start()
+        return True
 
     def _stop_active_voice_call_if_matches(self, identity: str, peer_jid: str):
         active = getattr(self, "_active_voice_call", None)
@@ -675,7 +728,7 @@ class CallsMixin:
             getattr(self, "_call_audio_session", None)
             or getattr(self, "_call_ring_audio_session", None)
         )
-        if session is not None:
+        if session is not None and not getattr(session, 'native_audio_active', False):
             if media_epoch is not None:
                 session.enqueue_remote_audio(pcm, sample_rate, media_epoch=media_epoch)
             else:
@@ -698,6 +751,20 @@ class CallsMixin:
                 )
             return
         wx.CallAfter(self._show_call_remote_video, jpeg, expected_call=active, media_epoch=media_epoch)
+
+    def on_call_remote_video_stopped(self):
+        """The other side's camera is off: no frozen last frame in the window."""
+        active = getattr(self, "_active_voice_call", None)
+        if active:
+            wx.CallAfter(self._clear_call_remote_video, expected_call=active)
+
+    def _clear_call_remote_video(self, *, expected_call=None):
+        if expected_call is not None and getattr(self, "_active_voice_call", None) is not expected_call:
+            return
+        image = getattr(self, "call_video_image", None)
+        if image is not None:
+            image.SetBitmap(wx.NullBitmap)
+            self._call_remote_video_rendered = False
 
     def _show_call_remote_video(self, jpeg: bytes, *, expected_call=None, media_epoch=None):
         active = getattr(self, '_active_voice_call', None)
@@ -1105,6 +1172,7 @@ class CallsMixin:
         threading.Thread(target=_worker, daemon=True).start()
 
     def end_active_call(self, _event=None):
+        stop_call_translation(self)
         stop_call_desktop_audio(self)
         # Marked here, on the UI thread, before the worker even starts: an
         # outgoing offer no longer holds _call_action_lock while it blocks
@@ -1256,6 +1324,9 @@ class CallsMixin:
             return  # still ringing: there is no connected call to switch yet
         if getattr(self, "_call_upgrade_pending", False):
             return
+        if call_link_is_voice_only(active.get("call_link")):
+            self.output(self.i18n.t("voice_call_link_no_video"), True)
+            return
         self._call_upgrade_pending = True
         expected_call = active
         # Marked cancelled by end_active_call() on the UI thread, the same
@@ -1339,9 +1410,8 @@ class CallsMixin:
         button, its camera-only button, and the in-call window's own settings
         button (audio always, camera only while the current call is video).
         """
-        import sounddevice as sd
         from core.call_video import list_camera_devices
-        from ui.call_audio_options import confirm_exclusive_output
+        from ui.call_audio_options import confirm_exclusive_output, offer_neural_noise_model_download
         if parent is None:
             call_window = getattr(self, "voice_call_window", None)
             parent = call_window if (call_window is not None and call_window.IsShown()) else self
@@ -1356,7 +1426,18 @@ class CallsMixin:
         def add_combo(label_key, names, selected):
             root.Add(wx.StaticText(dialog, label=self.i18n.t(label_key)),
                      0, wx.LEFT | wx.TOP | wx.RIGHT, 8)
-            combo = wx.ComboBox(dialog, style=wx.CB_READONLY,
+            # A saved device that is not plugged in now stays listed, as in
+            # Settings, so opening the dialog never silently drops it.
+            names = list(names)
+            # Compared without parentheses and case, as the call does: a name
+            # saved from the old list must not show up twice.
+            def fold(text):
+                return " ".join(str(text).replace("(", "").replace(")", "").lower().split())
+            if selected and fold(selected) not in {fold(n) for n in names}:
+                names.append(selected)
+            elif selected and selected not in names:
+                selected = next(n for n in names if fold(n) == fold(selected))
+            combo = TypeAheadComboBox(dialog, style=wx.CB_READONLY,
                                 choices=[default_name] + names)
             combo.SetSelection(1 + names.index(selected) if selected in names else 0)
             root.Add(combo, 0, wx.EXPAND | wx.ALL, 8)
@@ -1365,16 +1446,16 @@ class CallsMixin:
         input_combo = output_combo = None
         if include_audio:
             audio_cfg = self.settings.setdefault("call_audio_devices", {})
-            try:
-                output_names = [str(d.get("name", "")).strip() for d in sd.query_devices()
-                                if d.get("max_output_channels", 0) > 0]
-            except Exception:
-                output_names = []
+            output_names = [name for _, name in enumerate_call_output_devices()]
             input_names = [name for _, name in enumerate_input_devices()]
+            # The device the call is ON (a quick switch's override included),
+            # not the saved one: with the saved one shown, choosing it again
+            # was "no change", the override stayed and the call kept sending
+            # from the old microphone.
             input_combo = add_combo("voice_call_recording_devices",
-                                    input_names, audio_cfg.get("input_device_name", ""))
+                                    input_names, self.call_audio_device("input"))
             output_combo = add_combo("voice_call_playback_devices",
-                                     output_names, audio_cfg.get("output_device_name", ""))
+                                     output_names, self.call_audio_device("output"))
             # Native checkboxes, one per option, so each is announced by its
             # own label. Two exclusive boxes, not one: holding the MICROPHONE
             # exclusively takes a device nothing else is using mid-call, while
@@ -1392,9 +1473,19 @@ class CallsMixin:
             noise_check = wx.CheckBox(
                 dialog, label=self.i18n.t("calls_noise_suppression_label"))
             noise_check.SetValue(bool(audio_cfg.get("noise_suppression", False)))
+            # Its own box, independent of the one above: the plain suppressor
+            # needs no download, this one needs the model. Ticked together, the
+            # neural one does the work (core/call_neural_denoise.py).
+            neural_check = wx.CheckBox(
+                dialog, label=self.i18n.t("calls_neural_noise_suppression_label"))
+            neural_check.SetValue(bool(audio_cfg.get("neural_noise_suppression", False)))
             for check in (exclusive_input_check, exclusive_output_check, echo_check,
-                          noise_check):
+                          noise_check, neural_check):
                 root.Add(check, 0, wx.ALL, 8)
+            neural_check.Bind(
+                wx.EVT_CHECKBOX,
+                lambda evt: offer_neural_noise_model_download(dialog, self, evt),
+            )
             exclusive_output_check.Bind(
                 wx.EVT_CHECKBOX,
                 lambda evt: confirm_exclusive_output(
@@ -1427,12 +1518,18 @@ class CallsMixin:
 
         def apply(_evt=None):
             if include_audio:
-                audio_cfg["input_device_name"] = "" if input_combo.GetStringSelection() == default_name else input_combo.GetStringSelection()
-                audio_cfg["output_device_name"] = "" if output_combo.GetStringSelection() == default_name else output_combo.GetStringSelection()
+                # Only a box the user moved is a device choice: the boxes show
+                # what the call is on, which may be a session override that
+                # must not be saved over the saved device.
+                if input_combo.GetSelection() != shown_devices["input"]:
+                    audio_cfg["input_device_name"] = "" if input_combo.GetStringSelection() == default_name else input_combo.GetStringSelection()
+                if output_combo.GetSelection() != shown_devices["output"]:
+                    audio_cfg["output_device_name"] = "" if output_combo.GetStringSelection() == default_name else output_combo.GetStringSelection()
                 audio_cfg["exclusive_input"] = exclusive_input_check.GetValue()
                 audio_cfg["exclusive_output"] = exclusive_output_check.GetValue()
                 audio_cfg["echo_cancellation"] = echo_check.GetValue()
                 audio_cfg["noise_suppression"] = noise_check.GetValue()
+                audio_cfg["neural_noise_suppression"] = neural_check.GetValue()
                 # A device chosen here ends a quick switch's override of that
                 # call device (main_window/quick_audio_devices.py).
                 changed = tuple(kind for kind, combo in (("input", input_combo),
@@ -1446,7 +1543,10 @@ class CallsMixin:
                 video_cfg["camera_name"] = "" if camera_combo.GetStringSelection() == default_name else camera_combo.GetStringSelection()
             self.save_settings()
             if include_audio and getattr(self, "_call_audio_session", None) is not None:
-                self._restart_active_voice_call_audio()
+                # PortAudio lists the devices once; "Default" meant the default
+                # of that moment, so a microphone made default in Windows
+                # since then was never reached. Read the list again.
+                self._restart_active_voice_call_audio(refresh_device_list=True)
             if (
                 include_camera
                 and getattr(self, "_call_camera_capture", None) is not None
@@ -1506,8 +1606,11 @@ class CallsMixin:
         self._start_call(peer_jid, name, is_video=is_video, is_group=True)
 
     def _start_call(self, peer_jid: str, name: str, *, is_video: bool,
-                    is_group: bool, join_call_id: str = ""):
-        """Start or join a call and keep Python's audio attached to it."""
+                    is_group: bool, join_call_id: str = "", call_link: str = ""):
+        """Start or join a call and keep Python's audio attached to it.
+
+        ``call_link``: join the call of a WhatsApp call link instead
+        (main_window/call_links.py); such a call has no chat."""
         peer_jid = self._normalize_jid(str(peer_jid or ""))
         # The self-chat belongs on this list with the other unreachable kinds.
         # Hiding the call buttons for it (#268) covers the mouse and the Tab
@@ -1516,10 +1619,13 @@ class CallsMixin:
         # "calling Me..." and POSTed an offer to the user's own JID -- with the
         # button hidden, a blind user had no way to know the action even
         # existed there. This is the layer every path goes through.
+        # Joining is the exception: a call this account started on its phone,
+        # with no group, is filed under its own chat, and joining it again
+        # from here was refused as a call to itself (reported 2026-11-22).
         unreachable = (
             not peer_jid
             or peer_jid.endswith(("@newsletter", "@broadcast"))
-            or self._is_self_jid(peer_jid)
+            or (self._is_self_jid(peer_jid) and not (join_call_id and is_group))
         )
         if is_group and not join_call_id:
             unreachable = unreachable or not peer_jid.endswith("@g.us")
@@ -1527,6 +1633,9 @@ class CallsMixin:
             unreachable = unreachable or peer_jid.endswith("@g.us")
         if join_call_id and not is_group:
             unreachable = True
+        if call_link:
+            # the link is the call's only address (core/call_links.py)
+            unreachable = not is_group
         if unreachable:
             self.output(self.i18n.t("voice_call_individual_only"), interrupt=True)
             return
@@ -1535,6 +1644,11 @@ class CallsMixin:
             or bool(getattr(self, "_active_incoming_calls", {}))
         ):
             self.output(self.i18n.t("voice_call_already_active"), interrupt=True)
+            return
+        if call_link and not self._call_links_supported():
+            t = self.i18n.t
+            self.output(t("group_call_join_failed").format(
+                error=t("call_log_action_unavailable")), interrupt=True)
             return
         if engine_refuses_call(self._uses_neonize(), getattr(self, "_neonize_calls", False),
                                placing=True, is_video=is_video, is_group=is_group,
@@ -1548,7 +1662,8 @@ class CallsMixin:
             self.output(t("voice_call_start_failed").format(
                 error=t("call_log_action_unavailable")), interrupt=True)
             return
-        identity = join_call_id or f"outgoing:{peer_jid}"
+        joining = bool(join_call_id or call_link)
+        identity = join_call_id or f"outgoing:{call_link or peer_jid}"
         details = {
             "call_id": identity,
             "peer_jid": peer_jid,
@@ -1559,12 +1674,14 @@ class CallsMixin:
                 if peer_jid.endswith("@g.us")
                 else self._preview_sender_from_jid(peer_jid) or peer_jid
             ),
-            "outgoing": not bool(join_call_id),
+            "outgoing": not joining,
             "is_video": is_video,
-            "phase": "" if join_call_id else "CALLING",
+            "phase": "" if joining else "CALLING",
+            "call_link": call_link,
         }
         self.output(
-            (self.i18n.t("group_call_joining") if join_call_id
+            (self.i18n.t("call_link_joining") if call_link
+             else self.i18n.t("group_call_joining") if join_call_id
              else self.i18n.t("voice_call_starting")).format(name=details["name"]),
             interrupt=True,
         )
@@ -1617,18 +1734,24 @@ class CallsMixin:
                     if not peer_jid.endswith("@g.us"):
                         call_payload = {"chatJid": peer_jid, "isVideo": is_video}
                     call_payload["callId"] = join_call_id
+                if call_link:
+                    endpoint, call_payload = "link/join", {"link": call_link}
                 response = self._raise_for_call_response(
                     self._post_call_control(
                         endpoint, call_payload,
                         timeout=75,
                     ),
-                    "join" if join_call_id else "offer",
+                    "join" if joining else "offer",
                 )
                 try:
                     body = response.json().get("response") or {}
                 except Exception:
                     body = {}
                 call_id = str(body.get("id") or "") if isinstance(body, dict) else ""
+                if call_link:
+                    # without its id the record would keep "outgoing:<link>"
+                    # and the window and microphone stay up for good
+                    call_id = joined_call_id(body)
                 with self._call_action_lock:
                     # Everything this decision needs is re-read HERE, under the
                     # lock, never carried in from before the POST: a hang-up, a
@@ -1646,6 +1769,8 @@ class CallsMixin:
                     # cannot match a call nobody holds any more.
                     if offered and call_id:
                         call_record["call_id"] = call_id
+                    if offered and call_link:
+                        wx.CallAfter(self._on_call_link_joined, call_record, body)
                     if cancelled and (
                         # A newer attempt owns the page now; its call is not
                         # ours to hang up.
@@ -1679,7 +1804,7 @@ class CallsMixin:
                 logging.exception("[call] outgoing call failed")
                 wx.CallAfter(
                     self.output,
-                    (self.i18n.t("group_call_join_failed") if join_call_id
+                    (self.i18n.t("group_call_join_failed") if joining
                      else self.i18n.t("voice_call_start_failed")).format(
                         error=self._call_error_text(exc)
                     ),
@@ -1714,7 +1839,7 @@ class CallsMixin:
             # transmit.
             if offered and is_video:
                 try:
-                    if join_call_id:
+                    if joining:
                         # Joining someone else's video call must not put the
                         # user on camera unasked (as Answer without video):
                         # the probe only lets them turn the camera on.
@@ -1766,10 +1891,23 @@ class CallsMixin:
         follow = getattr(self, "_participants_dialog_follow_call", None)
         if follow is not None:
             follow()
+        # The open chat's call buttons and its "Return to call" follow the
+        # call; a one-to-one chat has nothing else that brings them back.
+        refresh_call_controls(self)
+        # a call-link call's waiting room and its button (call_links.py)
+        sync_link = getattr(self, "_sync_call_link_controls", None)
+        if sync_link is not None:
+            sync_link()
         window = getattr(self, "voice_call_window", None)
         if window is None:
             return
         active = getattr(self, "_active_voice_call", None)
+        sync_translation = getattr(self, "_sync_live_translation_button", None)
+        if sync_translation is not None:
+            sync_translation(active)
+        sync_captions = getattr(self, "_sync_call_captions_button", None)
+        if sync_captions is not None:
+            sync_captions(active)
         participants_button = getattr(self, "voice_call_window_participants_button", None)
         if participants_button is not None:
             # show_call_participants() refuses a locked chat, so the button
@@ -1907,6 +2045,11 @@ class CallsMixin:
             # call's peer it filed the call in the user's own chat, "as if
             # they had called themselves" (Neonize, reported 2026-11-09).
             call_peer_jid = ""
+        # A call that was only ringing here (declined or answered on the phone,
+        # or hung up by the caller) has no active call to match below, so its
+        # terminal state used to be dropped and the ring went on.
+        if is_terminal_call_event(state, event.get("event")):
+            self._end_ringing_calls_from_state_event(state, call_id, peer_jid)
         active = getattr(self, "_active_voice_call", None)
         if not active:
             # A call answered on the phone or from the page controls is adopted
@@ -1955,6 +2098,8 @@ class CallsMixin:
         if is_group_event:
             active["group_jid"] = group_jid
             active["is_group"] = True
+        if event.get("isMultiparty"):
+            active["translation_group"] = True
         if call_peer_jid:
             active["peer_jid"] = call_peer_jid
         if not active.get("name") and call_peer_jid:
@@ -1976,11 +2121,7 @@ class CallsMixin:
             self.output(self.i18n.t(active_call_label_key(active)).format(name=name), interrupt=True)
         # The Neonize engine has no WhatsApp Web page to play the ringback and the
         # connecting beeps; a call that is over silences them.
-        terminal_states = {
-            "ENDED", "REJECTED", "FAILED", "NOT_ANSWERED",
-            "HANDLED_REMOTELY", "REMOTE_CALL_IN_PROGRESS",
-        }
-        call_is_over = state in terminal_states or event.get("event") in {"ended", "timeout"}
+        call_is_over = is_terminal_call_event(state, event.get("event"))
         if call_is_over:
             stop_call_tone(self)
         else:
@@ -2272,6 +2413,30 @@ class CallsMixin:
             name = getattr(self, "_group_name_cache", {}).get(group_jid, "")
         return name or self.i18n.t("unknown_group")
 
+    def _end_ringing_calls_from_state_event(
+            self, state: str, call_id: str, peer_jid: str):
+        """Stop the ring of an incoming call that a ``callstate`` says is over."""
+        ringing = getattr(self, "_active_incoming_calls", {})
+        if not ringing:
+            return
+        ended = ringing_calls_ended_by_event(
+            ringing, getattr(self, "_incoming_call_details", {}),
+            call_id, peer_jid, self._chat_jids_equivalent)
+        if not ended:
+            return
+        for identity in ended:
+            details = getattr(self, "_incoming_call_details", {}).get(identity, {})
+            logging.info("[incoming_call] ended by callstate state=%s id=%s", state, identity)
+            self.on_incoming_call_event({
+                "event": "ended", "state": state or "ENDED", "id": details.get("call_id") or "",
+                "peerJid": ringing.get(identity) or "", "groupJid": details.get("group_jid") or "",
+            })
+            # The ring was cleared above; if the id-less event had matched by peer
+            # it may have cleared this one too, so only clear what remains.
+            if identity in getattr(self, "_active_incoming_calls", {}):
+                self.stop_incoming_call_alert(identity)
+        self.output(self.i18n.t("voice_call_ended"), interrupt=True)
+
     def on_incoming_call_event(self, event: dict):
         """Announce an incoming call and keep its tone playing until it ends.
 
@@ -2372,6 +2537,9 @@ class CallsMixin:
             self._sync_incoming_call_bar()
             return
 
+        # Keep the call already held by this window, including while it dials.
+        if getattr(self, "_active_voice_call", None):
+            return
         call_settings = getattr(self, "settings", {}).get("calls", {})
         if not call_settings.get("alerts_enabled", True):
             return
@@ -2416,6 +2584,8 @@ class CallsMixin:
             "is_group": is_group,
             "name": caller_name,
         }
+        if event.get("isMultiparty"):
+            self._incoming_call_details[identity]["translation_group"] = True
         self._arm_incoming_call_watchdog(identity)
         self._incoming_call_details[identity]["message"] = message
         # Every answerable call gets the receive-only monitor, group calls

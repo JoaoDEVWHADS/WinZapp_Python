@@ -8,6 +8,7 @@ Opens a modal dialog showing WhatsApp-style information about a chat.
     – Overview        (name, description, creation date, size)
     – Participants    (wx.ListCtrl with name / phone / admin flag)
     – Media           (the group's media messages, filtered by type)
+    – Starred         (its starred messages; ui/dialogs/conversation_starred_tab.py)
 
 Profile / group data is fetched from the WPPConnect Server in a background
 thread after the dialog opens; the controls are updated via wx.CallAfter.
@@ -15,11 +16,13 @@ Screen-reader accessibility is achieved through standard wxPython controls
 and proper label association — no visual-only information is presented.
 """
 
+from ui.dialogs.contact_removal import delete_contact_with_confirmation
 from ui.shortcut_bindings import command_key_event
 from ui.shortcut_bindings import refresh_popup_shortcuts
 import logging
 import os
 import threading
+import time
 from datetime import datetime
 import wx
 import wx.adv
@@ -30,6 +33,15 @@ from core.chat_settings import chat_settings_lines
 from core.contact_identity import contact_identity_lines
 from core.group_operations import group_permissions
 from ui.dialogs.common_groups_tab import CommonGroupsTabMixin
+from ui.dialogs.conversation_starred_tab import ConversationStarredTabMixin
+from ui.dialogs.conversation_media_search import search_media
+from core.media_tab_status import is_repeat, media_status_key
+from core.group_media_history import load_media_records
+from core.media_tab_order import (
+    DEFAULT_MEDIA_SORT, MEDIA_SORT_ORDERS, media_file_size, sort_media_messages,
+)
+from ui.dialogs.labelled_control import add_labelled
+from core.starred_list import StarredEntry
 from ui.dialogs.personal_presence import presence_line, stop_personal_presence, track_personal_presence
 from ui.dialogs.personal_presence_reader import capture_personal_reader_visit
 from main_window.profile_presence import refresh_dialog_presence
@@ -49,9 +61,12 @@ from ui.conversation_panel.message_list import enter_transcribes
 from ui.conversation_panel.copy_target import copy_method_for_message
 from app_paths import data_path
 from core.alert_tones import CUSTOM_PATH_CHECK_DELAY_MS, alert_tone_previewable
+from ui.dialogs.conversation_edit_alerts import show_edit_alerts
+from ui.dialogs.sound_file_picker import browse_label, pick_sound_file
 from core.sound_system import (
     discover_alert_tone_choices, resolve_alert_tone_path, AlertPreviewController,
 )
+from core.type_ahead_controls import TypeAheadChoice, TypeAheadComboBox
 
 
 # The message actions the Media tab offers, with the accelerator each one
@@ -134,7 +149,7 @@ def _fmt_ts(ts, i18n):
         return str(ts)
 
 
-class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
+class ConversationDataDialog(ConversationStarredTabMixin, CommonGroupsTabMixin, wx.Dialog):
     """
     Shows conversation or group metadata in an accessible modal dialog.
 
@@ -144,7 +159,7 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
     chat        : dict  – the chat entry from main_window.chats
     """
 
-    def __init__(self, main_window, chat):
+    def __init__(self, main_window, chat, initial_tab=None):
         self._mw   = main_window
         capture_personal_reader_visit(self)
         self._chat = chat
@@ -205,7 +220,11 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
         self._build_ui()
-        self.SetSize((500, 480))
+        if initial_tab == "media":
+            self._notebook.SetSelection(self._media_page_index)
+            # SetSelection raises no page-changed event; say loading once shown.
+            wx.CallAfter(self._announce_media_status)
+        self.SetSize((500, 640))
         self.CentreOnParent()
         self.Bind(wx.EVT_WINDOW_DESTROY, self._on_window_destroy)
 
@@ -235,6 +254,7 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         # through here (the parent being destroyed first).
         self._closed.set()
         stop_personal_presence(self)
+        self._hand_over_starred_choice()
         return super().Destroy()
 
     def _on_window_destroy(self, event):
@@ -254,6 +274,10 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         event.Skip()
 
     def _on_dialog_char_hook(self, event):
+        # Enter on the Starred messages list opens the message; without this
+        # the dialog presses its default button instead.
+        if hasattr(self, "_starred_list") and self._starred_enter_hook(event):
+            return
         if event.GetKeyCode() == wx.WXK_ESCAPE and hasattr(self, "_sound_preview"):
             self._sound_preview.stop()
         event.Skip()
@@ -339,6 +363,7 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
 
         self._build_sound_picker(overview_page, ov_sizer)
         self._build_auto_ai_options(overview_page, ov_sizer)
+        self._add_edit_alerts_button(overview_page, ov_sizer)
 
         overview_page.SetSizer(ov_sizer)
         self._notebook.AddPage(overview_page, self._i18n.t("group_overview_tab"))
@@ -349,8 +374,9 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         # ("Visão geral", "Mídia"), and a second key with the same text would
         # be one more thing for the locales to drift on.
         self._build_media_tab()
+        self._build_starred_tab()
 
-        # Last, so Overview and Media keep the positions people already know.
+        # Last, so Overview, Media and Starred keep the positions people already know.
         self._build_common_groups_tab()
 
         outer.Add(self._notebook, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
@@ -362,6 +388,13 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         )
         self._profile_picture_btn.Bind(wx.EVT_BUTTON, self._on_profile_picture)
         sizer.Add(self._profile_picture_btn, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+    def _add_edit_alerts_button(self, page, sizer):
+        """"Edited messages": this conversation's sounds and announcements
+        for edits (ui/dialogs/conversation_edit_alerts.py)."""
+        button = wx.Button(page, label=self._i18n.t("edit_alerts_button"))
+        button.Bind(wx.EVT_BUTTON, lambda _e: show_edit_alerts(self, self._mw, self._jid, self._name))
+        sizer.Add(button, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
     def _on_profile_picture(self, event):
         from ui.dialogs.profile_picture_dialog import show_profile_picture
@@ -386,7 +419,7 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         sound_choice_labels = [i18n.t("alert_tone_default")] + [
             label for _key, label in discovered
         ] + [i18n.t("alert_tone_custom")]
-        self._sound_combo = wx.ComboBox(
+        self._sound_combo = TypeAheadComboBox(
             panel, style=wx.CB_READONLY, choices=sound_choice_labels
         )
         sizer.Add(self._sound_combo, 0, wx.EXPAND | wx.ALL, 8)
@@ -409,6 +442,8 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         sizer.Add(self._sound_custom_label, 0, wx.LEFT | wx.TOP | wx.RIGHT, 8)
         self._sound_custom_field = wx.TextCtrl(panel, style=wx.TE_DONTWRAP)
         sizer.Add(self._sound_custom_field, 0, wx.EXPAND | wx.ALL, 8)
+        self._sound_browse_btn = wx.Button(panel, label=browse_label(i18n))
+        sizer.Add(self._sound_browse_btn, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         conv_cfg = self._mw.settings.get("conversation_sounds", {}).get(self._jid) or {}
         try:
@@ -421,6 +456,7 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
 
         self._sound_combo.Bind(wx.EVT_COMBOBOX, self._on_conv_sound_changed)
         self._sound_custom_field.Bind(wx.EVT_TEXT, self._on_conv_sound_custom_path_changed)
+        self._sound_browse_btn.Bind(wx.EVT_BUTTON, self._on_conv_sound_browse)
 
     def _build_auto_ai_options(self, panel, sizer):
         """The conversation's own say over the automatic transcription and
@@ -504,10 +540,17 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
             return resolve_alert_tone_path(active_pack, default_pack, type_choice, type_custom)
         return resolve_alert_tone_path(active_pack, default_pack, choice, self._sound_custom_field.GetValue().strip())
 
+    def _on_conv_sound_browse(self, event):
+        path = pick_sound_file(self, self._mw.i18n, self._sound_custom_field.GetValue())
+        if path:
+            self._sound_custom_field.SetValue(path)
+            self._sound_custom_field.SetFocus()
+
     def _update_sound_custom_field_state(self):
         is_custom = self._sound_combo.GetSelection() == len(self._sound_choice_keys) - 1
         self._sound_custom_label.Show(is_custom)
         self._sound_custom_field.Show(is_custom)
+        self._sound_browse_btn.Show(is_custom)
         self._update_sound_preview_visibility()
         self._sound_custom_label.GetParent().Layout()
 
@@ -602,6 +645,7 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         ov_sizer.Add(self._add_members_btn_overview, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
         self._build_sound_picker(overview_page, ov_sizer)
         self._build_auto_ai_options(overview_page, ov_sizer)
+        self._add_edit_alerts_button(overview_page, ov_sizer)
         overview_page.SetSizer(ov_sizer)
         self._notebook.AddPage(overview_page, self._i18n.t("group_overview_tab"))
 
@@ -627,6 +671,7 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         self._notebook.AddPage(part_page, self._i18n.t("group_participants_tab"))
 
         self._build_media_tab()
+        self._build_starred_tab()
 
         outer.Add(self._notebook, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
@@ -667,6 +712,20 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
             self._media_filter_radio, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8
         )
 
+        # How the list is ordered. A plain choice rather than clickable column headers:
+        # a header click is awkward with a keyboard and NVDA announces nothing useful.
+        self._media_sort = DEFAULT_MEDIA_SORT
+        self._media_sort_choice = add_labelled(
+            media_page, md_sizer, self._i18n.t("media_sort_label"),
+            lambda: TypeAheadChoice(media_page, choices=[
+                self._i18n.t(f"media_sort_{order}") for order in MEDIA_SORT_ORDERS]))
+        self._media_sort_choice.SetSelection(MEDIA_SORT_ORDERS.index(self._media_sort))
+        self._media_sort_choice.Bind(wx.EVT_CHOICE, self._on_media_sort_changed)
+
+        self._media_query = ""
+        self._media_search = add_labelled(media_page, md_sizer, self._i18n.t("media_search_submit"),
+                                          lambda: wx.TextCtrl(media_page, style=wx.TE_PROCESS_ENTER))
+        self._media_search.Bind(wx.EVT_TEXT_ENTER, self._submit_media_search)
         self._media_list_label = wx.StaticText(
             media_page, label=self._i18n.t("group_media_list_label")
         )
@@ -679,6 +738,9 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         self._media_list = wx.ListCtrl(
             media_page, style=wx.LC_REPORT | wx.LC_SINGLE_SEL
         )
+        # size= above is only the initial size; without a minimum the sizer squeezes
+        # the list to a sliver once the controls around it need the room.
+        self._media_list.SetMinSize((-1, 110))
         self._media_list.InsertColumn(
             0, self._i18n.t("group_media_list_label").replace("&", ""), width=460
         )
@@ -708,6 +770,9 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         self._media_save_btn.SetAccessible(AccessibleSaveAs())
         self._media_save_btn.Bind(wx.EVT_BUTTON, self._on_media_save_btn)
         media_btn_row.Add(self._media_save_btn, 0)
+        self._media_jump_btn = wx.Button(media_page, label=self._i18n.t("media_jump_original"))
+        self._media_jump_btn.Bind(wx.EVT_BUTTON, self._jump_to_media)
+        media_btn_row.Add(self._media_jump_btn, 0, wx.LEFT, 6)
         md_sizer.Add(media_btn_row, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         self._media_label = wx.StaticText(
@@ -753,6 +818,8 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
 
         media_page.SetSizer(md_sizer)
         self._notebook.AddPage(media_page, self._i18n.t("group_media_tab"))
+        self._media_page_index = self._notebook.GetPageCount() - 1
+        self._notebook.Bind(wx.EVT_NOTEBOOK_PAGE_CHANGED, self._on_notebook_page_changed)
         self._refresh_media_list()
 
     # ── Data fetch (background thread) ───────────────────────────────────────
@@ -1161,11 +1228,6 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
 
     # ── Media tab ────────────────────────────────────────────────────────────
 
-    # How far back the Media tab reads. Deliberately large: someone opening it
-    # wants the group's history, not the page the conversation happens to have
-    # loaded. Still bounded, because this materialises decrypted dicts.
-    _MEDIA_HISTORY_LIMIT = 20000
-
     def _default_media_types(self) -> list:
         """Which categories start checked, from Settings > Interface do usuario.
 
@@ -1239,6 +1301,10 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         self._media_messages = filter_group_media_by_download(
             by_type, self._media_filter, getattr(self, "_downloaded_media_ids", ())
         )
+        if getattr(self, "_media_query", ""):
+            self._media_messages = search_media(self._mw, self._jid, self._media_messages, self._media_query)
+        self._media_messages = sort_media_messages(
+            self._media_messages, getattr(self, "_media_sort", DEFAULT_MEDIA_SORT))
 
         # Freeze/Thaw so the screen reader gets one event for the rebuild
         # instead of one per row.
@@ -1248,9 +1314,11 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
             total = len(self._media_messages)
             for idx, msg in enumerate(self._media_messages):
                 if panel is not None and hasattr(panel, "_render_message_line"):
-                    line = panel._render_message_line(msg, index=idx, total=total)
+                    line = panel._render_message_line(
+                        msg, index=idx, total=total, standalone=True)
                 else:
                     line = msg.get("messageType", "")
+                line += self._media_size_suffix(panel, msg)
                 self._media_list.Append((line,))
         finally:
             self._media_list.Thaw()
@@ -1262,14 +1330,67 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         # reader should be reading the LIST, and a spoken count talked over
         # that every single time. The first row being focused below is the
         # feedback that the filter changed.
+        status_key = self._media_status_key()
         self._media_label.SetLabel(
-            self._i18n.t("group_media_empty") if not self._media_messages
+            self._i18n.t(status_key) if status_key
             else self._i18n.t("group_media_count_label").format(
                 count=len(self._media_messages))
         )
 
         self._focus_first(self._media_list)
         self._on_media_row_focused(wx.CommandEvent())
+
+    def _media_status_key(self):
+        """Loading / empty sentence for the list as it is now, None with rows."""
+        return media_status_key(
+            getattr(self, "_media_loaded", False), len(self._media_messages),
+            getattr(self, "_media_filter", ""), bool(getattr(self, "_media_query", "")))
+
+    def _announce_media_status(self):
+        """Speak "loading" or "nothing here" when the list has no rows to read.
+
+        Only for those two cases. A count is deliberately never spoken (see
+        _refresh_media_list): with rows, the focused first row is the feedback.
+        Without rows there is nothing for the screen reader to read, so the
+        reason is said instead.
+        """
+        key = self._media_status_key()
+        if not key:
+            return
+        text = self._i18n.t(key)
+        if is_repeat(getattr(self, "_media_last_spoken", None), text):
+            return
+        self._media_last_spoken = (text, time.monotonic())
+        self._mw.speak_output.output(text)
+
+    def _media_tab_is_shown(self) -> bool:
+        index = getattr(self, "_media_page_index", None)
+        return index is not None and self._notebook.GetSelection() == index
+
+    def _on_notebook_page_changed(self, event):
+        event.Skip()
+        if self._media_tab_is_shown():
+            self._announce_media_status()
+
+    @staticmethod
+    def _media_size_suffix(panel, msg) -> str:
+        """", 1,2 mb" for a photo, video or audio whose size is known, else "".
+
+        A document's own line already ends in its size, so it gets nothing added.
+        """
+        if msg.get("messageType") in ("documentMessage", "document"):
+            return ""
+        size = media_file_size(msg)
+        if size is None or panel is None or not hasattr(panel, "_format_filesize"):
+            return ""
+        text = panel._format_filesize(size)
+        return f", {text}" if text else ""
+
+    def _on_media_sort_changed(self, event):
+        idx = self._media_sort_choice.GetSelection()
+        if 0 <= idx < len(MEDIA_SORT_ORDERS):
+            self._media_sort = MEDIA_SORT_ORDERS[idx]
+        self._refresh_media_list()
 
     @staticmethod
     def _focus_first(list_ctrl):
@@ -1312,6 +1433,7 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
                 idx, not self._media_types_list.IsItemChecked(idx)
             )
             self._refresh_media_list()
+            self._announce_media_status()
 
     def _on_media_type_key_down(self, event):
         """Space toggles the focused checkbox, matching Enter."""
@@ -1323,16 +1445,19 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         if idx is not None and 0 <= idx < lst.GetItemCount():
             lst.CheckItem(idx, not lst.IsItemChecked(idx))
             self._refresh_media_list()
+            self._announce_media_status()
 
     def _on_media_type_toggled(self, event):
         event.Skip()
         self._refresh_media_list()
+        self._announce_media_status()
 
     def _on_media_filter_changed(self, event):
         idx = self._media_filter_radio.GetSelection()
         if 0 <= idx < len(GROUP_MEDIA_FILTERS):
             self._media_filter = GROUP_MEDIA_FILTERS[idx]
         self._refresh_media_list()
+        self._announce_media_status()
 
     def _load_media_history(self):
         """Read the group's whole message history, and which media is on disk.
@@ -1346,11 +1471,14 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         """
         db = getattr(self._mw, "db", None)
         if db is None:
+            wx.CallAfter(self._on_media_history_loaded)
             return
         try:
-            history = db.get_messages_asc(self._jid, limit=self._MEDIA_HISTORY_LIMIT)
+            history = load_media_records(db, self._jid)
         except Exception:
             logging.exception("[conversation_data] media history load failed")
+            # Settled, not loading: the tab falls back to the in-memory records.
+            wx.CallAfter(self._on_media_history_loaded)
             return
         self._media_history = list(history or [])
         self._downloaded_media_ids = self._scan_downloaded_media(history)
@@ -1385,8 +1513,13 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         """Back on the UI thread: redraw with the full history."""
         if not self:            # dialog already destroyed
             return
+        self._media_loaded = True
         try:
             self._refresh_media_list()
+            # Only when the person is looking at the tab: otherwise a finished
+            # load would talk over whatever tab they moved on to.
+            if self._media_tab_is_shown():
+                self._announce_media_status()
         except Exception:
             logging.exception("[conversation_data] media refresh after load failed")
 
@@ -1497,6 +1630,20 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
                 pass
             panel._suppress_selection_side_effects = False
 
+    def _submit_media_search(self, event):
+        self._media_query = self._media_search.GetValue().strip()
+        self._refresh_media_list()
+        if self._media_messages:
+            self._media_list.SetFocus()
+        else:
+            self._announce_media_status()
+
+    def _jump_to_media(self, event):
+        message = self._selected_media_message()
+        if message and (message.get("key") or {}).get("id"):
+            self.starred_choice = StarredEntry(self._jid, message, "")
+            self.EndModal(wx.ID_OK)
+
     def _on_media_activated(self, event):
         """Enter on a media row does what Enter does in the message list, with
         one deliberate difference for photos and videos.
@@ -1511,6 +1658,9 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         properly. Everything else (documents, voice messages, stickers) is
         unaffected and goes through the panel's own dispatch.
         """
+        if getattr(self, "_media_query", ""):
+            self._jump_to_media(event)
+            return
         msg = self._selected_media_message()
         panel = self._conversation_panel()
         if msg is None or panel is None or not self._panel_is_on_this_chat():
@@ -1542,6 +1692,9 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
         msg = self._selected_media_message()
         actionable = bool(msg) and group_media_category(msg) != "links" \
             and self._panel_is_on_this_chat()
+        jump = getattr(self, "_media_jump_btn", None)
+        if jump is not None:
+            jump.Enable(bool(msg))
         for btn in (getattr(self, "_media_open_btn", None),
                     getattr(self, "_media_save_btn", None)):
             if btn is not None:
@@ -1691,7 +1844,7 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
             # longer has to be withheld while the conversation has messages
             # multi-selected: asking to save THIS row saves this row.
             save_item = menu.Append(
-                wx.ID_ANY, f"{i18n.t('save_as')}	Ctrl+Shift+S")
+                wx.ID_ANY, f"{i18n.t('save_as')}	Ctrl+S")
             self.Bind(
                 wx.EVT_MENU,
                 lambda _e: self._invoke(lambda: panel.save_media_message(msg, parent=self)),
@@ -1862,41 +2015,18 @@ class ConversationDataDialog(CommonGroupsTabMixin, wx.Dialog):
     def _on_delete_contact(self, event):
         """Remove the contact entry for this number (confirmation first — this
         can't be undone from here). A contact saved to the phone is removed
-        from WhatsApp and the phone too, and kept here if that fails."""
+        from WhatsApp and the phone too, and kept here if that fails
+        (ui/dialogs/contact_removal.py, shared with the Contacts panel)."""
         if getattr(self, "_deleting_contact", False):
             return      # the request of an earlier press is still running
-        i18n = self._i18n
         entry = self._contact_entry()
         # The key the record is really stored under: the tolerant lookup finds
         # it under the other 8/9-digit form of this chat's JID too, and
         # deleting "this chat's JID" would then leave the record behind.
         jid = phone_contacts.key_of(self._mw, entry, self._resolve_contact_phone_jid())
-        synced = phone_contacts.is_phone_synced(entry)
-        message_key = "delete_contact_phone_confirm_msg" if synced else "delete_contact_local_confirm_msg"
-        if wx.MessageBox(
-            i18n.t(message_key).format(name=self._name),
-            i18n.t("delete_contact_local").replace("&", ""),
-            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
-            self,
-        ) != wx.YES:
-            return
-        if not synced:
-            self._finish_delete_contact(jid)
-            return
-
-        def _removed(ok):
-            self._deleting_contact = False
-            if not ok:
-                text = i18n.t("delete_contact_phone_failed")
-                self._mw.output(text)
-                if self:
-                    wx.MessageBox(text, i18n.t("app_name"), wx.OK | wx.ICON_WARNING, self)
-                return
-            self._finish_delete_contact(jid)
-
-        self._deleting_contact = True
-        self._mw.output(i18n.t("delete_contact_phone_removing"))
-        self._mw.remove_phone_synced_contact(jid, _removed)
+        delete_contact_with_confirmation(
+            self._mw, self, self._i18n, entry, jid, self._name, self._finish_delete_contact,
+            lambda busy: setattr(self, "_deleting_contact", busy))
 
     def _finish_delete_contact(self, jid: str):
         self._mw.remove_local_contact(jid)

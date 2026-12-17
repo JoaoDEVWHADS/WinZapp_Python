@@ -23,16 +23,14 @@ from core.link_preview import (
     find_first_url,
     link_preview_announcement,
 )
-from core.utils import (
-    normalize_line_separators,
-    to_editor_line_endings,
-)
+from core.utils import to_editor_line_endings
 from core.emoticons import (
     caret_value_index,
     native_newline_width,
     native_position,
     platform_counts_utf16,
 )
+from ui.field_editing import CARET_KEYS, edit_commands, menu_position, paste_message_text, show_menu
 from core.spell_checker import (
     spell_check_active,
     windows_spellcheck_enabled,
@@ -45,12 +43,16 @@ def _value_index(text: str, position: int) -> int:
         text, position, native_newline_width(text), platform_counts_utf16())
 
 
-# Keys that move the caret in the message field; each may land on a
-# misspelled word.
-_CARET_KEYS = frozenset((
-    wx.WXK_LEFT, wx.WXK_RIGHT, wx.WXK_UP, wx.WXK_DOWN, wx.WXK_HOME,
-    wx.WXK_END, wx.WXK_PAGEUP, wx.WXK_PAGEDOWN,
-))
+def message_field_style(settings) -> int:
+    """Style of the message field. Without TE_DONTWRAP a long paragraph
+    wraps, so Up/Down move (and a screen reader reads) by visual line rather
+    than by whole paragraph; ``user_interface.message_field_wrap``, off by
+    default."""
+    style = wx.TE_MULTILINE | wx.TE_PROCESS_ENTER
+    ui = (settings or {}).get("user_interface", {})
+    if not (isinstance(ui, dict) and ui.get("message_field_wrap", False) is True):
+        style |= wx.TE_DONTWRAP
+    return style
 
 
 # Pressed on their own, these neither type nor delete anything, so they must
@@ -121,22 +123,7 @@ class ComposerMixin:
         field.SetFocus()
 
     def _spelling_menu_position(self, event) -> int:
-        """Native position the context menu was asked for.
-
-        A right-click carries a screen point, which may be on another word
-        than the caret; the Applications key carries none, so the caret is
-        the target.
-        """
-        field = self.message_field
-        screen = event.GetPosition()
-        if screen != wx.DefaultPosition:
-            try:
-                result, position = field.HitTestPos(field.ScreenToClient(screen))
-            except Exception:
-                result = wx.TE_HT_UNKNOWN
-            if result != wx.TE_HT_UNKNOWN:
-                return position
-        return field.GetInsertionPoint()
+        return menu_position(self.message_field, event)
 
     def _on_message_field_context_menu(self, event):
         """Offer Windows spelling suggestions from Applications/right-click,
@@ -149,7 +136,9 @@ class ComposerMixin:
         if checker is not None and self._spell_check_enabled():
             result = checker.suggestions_at(text, _value_index(text, position))
         writing_offered = self._writing_help_offered(text)
-        if result is None and not writing_offered:
+        quick_writing = self._writing_quick_actions(text) if hasattr(self, "_writing_quick_actions") else ()
+        dictation_offered = self._dictation_menu_offered() if hasattr(self, "_dictation_menu_offered") else False
+        if result is None and not writing_offered and not quick_writing and not dictation_offered:
             event.Skip()
             return
         t = self.main_window.i18n.t
@@ -164,24 +153,26 @@ class ComposerMixin:
                 suggestion_ids[int(item_id)] = suggestion
             menu.AppendSubMenu(suggestions_menu, t("spell_orthography"))
             menu.AppendSeparator()
+        if dictation_offered:
+            dictate_item = menu.Append(wx.ID_ANY, self._dictation_menu_label())
+            menu.Bind(wx.EVT_MENU, lambda e: self._on_dictation_shortcut(), dictate_item)
+        if quick_writing:
+            quick_menu = wx.Menu()
+            for action, label_key in quick_writing:
+                quick_item = quick_menu.Append(wx.ID_ANY, t(label_key))
+                menu.Bind(
+                    wx.EVT_MENU,
+                    lambda e, a=action: self._on_writing_help(initial_action=a, auto_run=True),
+                    quick_item,
+                )
+            menu.AppendSubMenu(quick_menu, t("writing_quick_menu"))
         if writing_offered:
             writing_item = menu.Append(wx.ID_ANY, self._writing_menu_label())
             menu.Bind(wx.EVT_MENU, lambda e: self._on_writing_help(), writing_item)
+        if dictation_offered or quick_writing or writing_offered:
             menu.AppendSeparator()
-        # Keep the standard edit commands next to the suggestions. The labels
-        # come from the locale files: wx stock labels would be English, as the
-        # client never creates a wx.Locale.
-        edit_commands = (
-            (wx.ID_UNDO, t("spell_menu_undo"), field.CanUndo(), field.Undo),
-            (wx.ID_CUT, t("spell_menu_cut"), field.CanCut(), field.Cut),
-            (wx.ID_COPY, t("spell_menu_copy"), field.CanCopy(), field.Copy),
-            (wx.ID_PASTE, t("spell_menu_paste"), field.CanPaste(), field.Paste),
-            (wx.ID_DELETE, t("spell_menu_delete"), field.CanCut(),
-             lambda: field.Remove(*field.GetSelection())),
-            (wx.ID_SELECTALL, t("spell_menu_select_all"), True, field.SelectAll),
-        )
         edit_actions = {}
-        for command_id, label, enabled, action in edit_commands:
+        for command_id, label, enabled, action in edit_commands(field, t):
             menu.Append(command_id, label)
             menu.Enable(command_id, bool(enabled))
             edit_actions[command_id] = action
@@ -198,18 +189,7 @@ class ComposerMixin:
                 command_event.Skip()
 
         menu.Bind(wx.EVT_MENU, on_menu)
-        screen = event.GetPosition()
-        if screen != wx.DefaultPosition:
-            popup_at = field.ScreenToClient(screen)
-        else:
-            popup_at = field.PositionToCoords(field.GetInsertionPoint())
-        try:
-            if popup_at == wx.DefaultPosition:
-                field.PopupMenu(menu)
-            else:
-                field.PopupMenu(menu, popup_at)
-        finally:
-            menu.Destroy()
+        show_menu(field, event, menu)
 
     def on_change_message_field(self, event):
         if hasattr(self, "_sync_writing_help_button"):
@@ -243,6 +223,12 @@ class ComposerMixin:
                 self._record_voice_system_btn.Show()
         if restoring:
             return
+        # Typed (or cleared by a send): keep the persisted draft current
+        # (draft_persistence.py); without this nothing is saved until the
+        # conversation is left.
+        note_draft = getattr(self, "_note_draft_changed", None)
+        if callable(note_draft):
+            note_draft(msg)
         # Sync typing status with WPPConnect (only on state transitions)
         if self.conversation is not None:
             jid = self.conversation.get("remoteJid", "")
@@ -252,6 +238,12 @@ class ComposerMixin:
                 if now_typing != self._is_typing:
                     self._is_typing = now_typing
                     self.main_window.send_typing_status(jid, now_typing, is_group)
+                elif now_typing:
+                    # Keeps "typing" alive (or brings it back after it went
+                    # idle): official apps repeat it while keys keep arriving.
+                    note = getattr(self.main_window, "note_typing_activity", None)
+                    if callable(note):
+                        note(jid, is_group)
         self._on_text_changed_mention_check()
         self._schedule_link_preview_check()
 
@@ -471,13 +463,11 @@ class ComposerMixin:
         is_group = jid.endswith("@g.us")
         voice_supported = can_place_call(self.main_window, is_group=is_group)
         video_supported = can_place_call(self.main_window, is_video=True, is_group=is_group)
-        ongoing = getattr(self, "_ongoing_group_call", None) or {}
-        active = getattr(self.main_window, "_active_voice_call", None) or {}
-        # Only a group's buttons give way to an existing call: the group watch
-        # brings them back when it ends. Nothing re-syncs a one-to-one chat
-        # after hang-up, so hiding its buttons there would lose them for good.
-        existing = jid.endswith("@g.us") and (
-            ongoing.get("groupJid") == jid or active.get("peer_jid") == jid)
+        # The buttons give way to "Join" / "Return to call" while a call of
+        # this chat goes on (group_calls.py). They come back when it ends:
+        # the chat's watch asks again, and the end of this device's call
+        # re-syncs them (MainWindow._sync_voice_call_bar).
+        existing = bool(self._chat_call_kind(jid))
         hidden_focus = changed = False
         for button, shown in (
             (self._voice_call_btn, callable_chat and voice_supported and not too_large and not existing),
@@ -520,7 +510,7 @@ class ComposerMixin:
         if not self.conversation:
             return
         jid = str(self.conversation.get("remoteJid") or "")
-        if (getattr(self, "_ongoing_group_call", None) or {}).get("groupJid") == jid:
+        if self._chat_call_kind(jid):
             self._on_join_ongoing_group_call()
             return
         if self._group_call_refused(jid):
@@ -532,7 +522,7 @@ class ComposerMixin:
         if not self.conversation:
             return
         jid = str(self.conversation.get("remoteJid") or "")
-        if (getattr(self, "_ongoing_group_call", None) or {}).get("groupJid") == jid:
+        if self._chat_call_kind(jid):
             self._on_join_ongoing_group_call()
             return
         if self._group_call_refused(jid):
@@ -592,7 +582,7 @@ class ComposerMixin:
             self.message_field.WriteText('\n')
             self.on_change_message_field(None)
             return
-        if kc in _CARET_KEYS:
+        if kc in CARET_KEYS:
             # The caret has not moved yet; check once the control has.
             wx.CallAfter(self._cue_spelling_at_caret)
         event.Skip()
@@ -665,37 +655,7 @@ class ComposerMixin:
         with weird breaks" report. Normalizing the pasted text here makes the
         field, the screen reader and the recipient all agree.
         """
-        if not wx.TheClipboard.Open():
-            event.Skip()
-            return
-        try:
-            if self._paste_clipboard_as_attachment():
-                return
-            if not wx.TheClipboard.IsSupported(wx.DataFormat(wx.DF_UNICODETEXT)):
-                event.Skip()
-                return
-            data = wx.TextDataObject()
-            if not wx.TheClipboard.GetData(data):
-                event.Skip()
-                return
-            text = data.GetText()
-        finally:
-            wx.TheClipboard.Close()
-        target = event.GetEventObject()
-        normalized = normalize_line_separators(text)
-        # Multiline only: a screen reader needs CRLF to navigate the pasted
-        # block line by line, and the send path collapses it back to a bare
-        # newline before anything reaches WhatsApp. The caption field shares
-        # this handler and is multiline too; a single-line control would just
-        # hold the control characters. See to_editor_line_endings().
-        if normalized and getattr(target, "IsMultiLine", None) and target.IsMultiLine():
-            normalized = to_editor_line_endings(normalized)
-        if normalized != text and target is not None:
-            # WriteText() replaces the current selection and fires EVT_TEXT,
-            # keeping the mention check / send-button logic in sync.
-            target.WriteText(normalized)
-            return  # consume — the native paste must not run on top of this
-        event.Skip()
+        paste_message_text(event, self._paste_clipboard_as_attachment)
 
     def _paste_from_messages_list(self) -> bool:
         """Paste clipboard content while the message history has focus.

@@ -34,12 +34,15 @@ import * as PinnedMessagesController from '../controller/pinnedMessagesControlle
 import * as PrivacyController from '../controller/privacyController';
 import * as PollController from '../controller/pollController';
 import * as EventController from '../controller/eventController';
+import * as ScheduleController from '../controller/scheduleController';
 import * as CommunityCommentsController from '../controller/communityCommentsController';
 import * as CommunityOverviewController from '../controller/communityOverviewController';
 import * as ChannelsPanelController from '../controller/channelsPanelController';
 import * as CommunityJoinController from '../controller/communityJoinController';
 import * as PageHeapController from '../controller/pageHeapController';
 import * as StatusDeleteController from '../controller/statusDeleteController';
+import * as StatusViewersController from '../controller/statusViewersController';
+import * as StatusSeenController from '../controller/statusSeenController';
 import * as CommunityAdminController from '../controller/communityAdminController';
 import * as CommerceController from '../controller/commerceController';
 import * as OrderConfirmController from '../controller/orderConfirmController';
@@ -263,6 +266,24 @@ routes.post(
   EventController.editEventRoute
 );
 routes.post(
+  '/api/:session/schedule-message',
+  verifyToken,
+  statusConnection,
+  ScheduleController.scheduleMessageRoute
+);
+routes.post(
+  '/api/:session/scheduled-messages',
+  verifyToken,
+  statusConnection,
+  ScheduleController.listScheduledRoute
+);
+routes.post(
+  '/api/:session/unschedule-message',
+  verifyToken,
+  statusConnection,
+  ScheduleController.unscheduleRoute
+);
+routes.post(
   '/api/:session/mark-played',
   verifyToken,
   statusConnection,
@@ -368,6 +389,12 @@ routes.post(
   verifyToken,
   statusConnection,
   MessageController.sendButtons
+);
+routes.post(
+  '/api/:session/send-carousel',
+  verifyToken,
+  statusConnection,
+  MessageController.sendCarousel
 );
 routes.post(
   '/api/:session/send-list-message',
@@ -655,6 +682,14 @@ routes.get(
   statusConnection,
   DeviceController.olderHistoryState
 );
+// Asks the phone for the chats past the 399 its first batch is capped at
+// (WhatsApp Web's own RECENT_CONVERSATIONS_ON_DEMAND request).
+routes.post(
+  '/api/:session/request-recent-conversations',
+  verifyToken,
+  statusConnection,
+  DeviceController.requestRecentConversations
+);
 // Read-only diagnostic: is WhatsApp Web's history-sync pipeline alive at all?
 routes.get(
   '/api/:session/history-sync-status',
@@ -931,6 +966,14 @@ routes.post('/api/:session/call/group/join', verifyToken, statusConnection,
   CallController.joinGroupCall);
 routes.post('/api/:session/call/add-participants', verifyToken, statusConnection,
   CallController.addCallParticipants);
+routes.post('/api/:session/call/link/create', verifyToken, statusConnection,
+  CallController.createCallLink);
+routes.post('/api/:session/call/link/join', verifyToken, statusConnection,
+  CallController.joinCallLink);
+routes.post('/api/:session/call/link/waiting-room', verifyToken, statusConnection,
+  CallController.callLinkWaitingRoom);
+routes.post('/api/:session/call/link/admit', verifyToken, statusConnection,
+  CallController.admitCallLinkPerson);
 
 // Catalog
 routes.get(
@@ -1089,6 +1132,23 @@ routes.post(
   verifyToken,
   statusConnection,
   StatusDeleteController.deleteStatus
+);
+// Who viewed one of the account's own posted statuses, and when
+// (statusViewersController.ts).
+routes.get(
+  '/api/:session/status/:statusId/viewers',
+  verifyToken,
+  statusConnection,
+  StatusViewersController.statusViewers
+);
+
+// A contact's status was seen: the READ receipt of the status, so the phone no
+// longer shows it as unread (statusSeenController.ts).
+routes.post(
+  '/api/:session/status/:statusId/seen',
+  verifyToken,
+  statusConnection,
+  StatusSeenController.statusSeen
 );
 
 // Labels

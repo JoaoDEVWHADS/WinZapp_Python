@@ -167,16 +167,22 @@ def address_book_rows(entries, jid_text):
     return rows
 
 
-def address_book_record(contact: dict, wpp_id: dict, my_jids) -> dict:
+def address_book_record(contact: dict, wpp_id: dict, my_jids, phone="") -> dict:
     """A row of `all-contacts`. The client ignores rows without `isMyContact` and
     `syncToAddressbook` (core/phone_contacts.py): a name in the address book is
     what says the contact is still saved on the phone. `my_jids`: the account's
-    own ids (number and LID) in WhatsApp Web's format."""
+    own ids (number and LID) in WhatsApp Web's format. `phone`: an @lid row's
+    number, sent as `phoneNumber` ('<digits>@c.us', as WinZapp's WPPConnect
+    side sends it) so the client knows the two addresses are one person."""
     name = contact["name"] or None
-    return {"id": wpp_id, "name": name, "pushname": contact["pushname"] or None,
-            "shortName": name, "isMyContact": bool(name),
-            "syncToAddressbook": bool(name),
-            "isMe": wpp_id["_serialized"] in my_jids}
+    record = {"id": wpp_id, "name": name, "pushname": contact["pushname"] or None,
+              "shortName": name, "isMyContact": bool(name),
+              "syncToAddressbook": bool(name),
+              "isMe": wpp_id["_serialized"] in my_jids}
+    phone = msgmap.jid_wpp(phone or "")
+    if wpp_id["_serialized"].endswith("@lid") and phone.endswith("@c.us"):
+        record["phoneNumber"] = phone
+    return record
 
 
 def address_book_records(contact_rows, wpp_id, my_jids, phone_of, lid_of) -> list:
@@ -188,11 +194,12 @@ def address_book_records(contact_rows, wpp_id, my_jids, phone_of, lid_of) -> lis
     rows = {c["jid"]: c for c in contact_rows}
     records = []
     for c in contact_rows:
+        phone = phone_of(c["jid"]) if c["jid"].endswith("@lid") else ""
         if c["jid"].endswith("@lid") and not c["name"]:
-            name, _ = book_identity(rows, c["jid"], phone_of(c["jid"]))
+            name, _ = book_identity(rows, c["jid"], phone)
             if name:
                 c = {**c, "name": name}
-        records.append(address_book_record(c, wpp_id(c["jid"]), my_jids))
+        records.append(address_book_record(c, wpp_id(c["jid"]), my_jids, phone))
     for c in contact_rows:
         if not (c["jid"].endswith("@s.whatsapp.net") and c["name"]):
             continue
@@ -200,7 +207,7 @@ def address_book_records(contact_rows, wpp_id, my_jids, phone_of, lid_of) -> lis
         if lid.endswith("@lid") and lid not in rows:
             rows[lid] = c
             records.append(address_book_record(
-                {"name": c["name"], "pushname": c["pushname"]}, wpp_id(lid), my_jids))
+                {"name": c["name"], "pushname": c["pushname"]}, wpp_id(lid), my_jids, c["jid"]))
     return records
 
 
@@ -212,6 +219,23 @@ def found_in_query(responses):
             return {"jid": f"{item.JID.User}@{item.JID.Server or 's.whatsapp.net'}",
                     "business": item.HasField("VerifiedName")}
     return None
+
+
+def registered_phone_jid(found: dict, mapped_phone: str, typed_digits: str) -> str:
+    """The phone JID ('digits@s.whatsapp.net') of the person `found` describes.
+
+    With LID addressing WhatsApp answers the number query with the person's
+    `@lid` (whatsmeow's IsOnWhatsAppResponse.JID), and the number only as a
+    mapping it stores. A save that kept the LID as the "phone" wrote the
+    address book entry under the LID's digits, which the iPhone dropped a few
+    seconds later: `mapped_phone` is that mapping ('' if unknown), and
+    `typed_digits` the last resort when it is not."""
+    jid = found["jid"]
+    if not jid.endswith("@lid"):
+        return jid
+    if mapped_phone and not mapped_phone.endswith("@lid"):
+        return mapped_phone
+    return f"{typed_digits}@s.whatsapp.net"
 
 
 def known_phone_jid(client, user: str):
@@ -307,6 +331,18 @@ def address_book_fields(fields: dict, phone_jid: str, lid_jid: str = "") -> dict
     if lid_jid:
         action["lidJID"] = lid_jid
     return action
+
+
+def store_name_args(full_name: str, first_name: str) -> tuple:
+    """The two names in the order neonize's `put_contact_name` must receive them.
+
+    neonize labels them (fullname, firstname) and hands them on in that order,
+    but whatsmeow's SQL store takes (firstName, fullName), as its own app state
+    code calls it. A save that followed the label stored the full name as the
+    first name and the first name as the full one, and the next reload of the
+    store (which prefers the full name) renamed the contact to the first name
+    only."""
+    return first_name, full_name
 
 
 def contact_error(code: str) -> tuple:
@@ -482,6 +518,16 @@ def register_routes(r, *, session, ok, jid_from_text, jid_text, destination_of, 
                 {"response": None, "status": "Connected",
                  "message": f"O número {digits} não existe."}, status=400)
         phone_jid = found["jid"]
+        if phone_jid.endswith("@lid"):
+            # the query answered with the LID: the entry and the notice are
+            # keyed by the number
+            lid = lid or phone_jid
+            try:
+                mapped = jid_text(await execute(s.client.get_pn_from_lid,
+                                                jid_from_text(phone_jid)))
+            except Exception:
+                mapped = ""
+            phone_jid = registered_phone_jid(found, mapped, digits)
         if not lid:
             try:
                 found_lid = await execute(s.client.get_lid_from_pn, jid_from_text(phone_jid))
@@ -501,7 +547,7 @@ def register_routes(r, *, session, ok, jid_from_text, jid_text, destination_of, 
         s.db.contact(phone_jid, name=action["fullName"])
         try:
             await execute(s.client.contact.put_contact_name, jid_from_text(phone_jid),
-                          action["fullName"], action["firstName"])
+                          *store_name_args(action["fullName"], action["firstName"]))
         except Exception:
             log.warning("save-contact: neonize's contact store not updated")
         return ok(status="success",

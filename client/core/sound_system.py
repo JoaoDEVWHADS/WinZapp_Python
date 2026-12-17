@@ -45,6 +45,9 @@ class SoundSystem:
         # apply_output_device(), read by handle_playback_failure().
         self._configured_output_device = ""
         self._warned_output_failure = False
+        # (kind, device name) pairs already announced as unavailable this
+        # session, so each missing device is spoken once, not per apply.
+        self._announced_device_failures = set()
         self._last_recovery_at = None
         # Optional SEPARATE output device for one-shot UI effect sounds (the
         # Sound class), so alerts can play on a different device than voice/
@@ -166,9 +169,59 @@ class SoundSystem:
                         pass
         return False
 
+    #: How many device numbers _create_output() tries after the default one
+    #: failed, before settling for the "no sound" device.
+    _FALLBACK_DEVICE_SCAN = 8
+
+    def _create_output(self, output_cls=None):
+        """Open BASS output without ever failing the launch.
+
+        Returns (output, silent). The system default is tried first. After a
+        cable or port reshuffle BASS can answer error 3 ("can't find a
+        free/valid driver") for it even though devices are plugged in, and
+        this used to end the launch in a fatal startup dialog. So the other
+        device numbers are tried next, and as a last resort device 0, the
+        "no sound" device, which always initialises: silent is then True and
+        the app starts without sound, recovering through the usual device
+        reinit once a device answers. Only if even device 0 fails is the
+        error raised.
+        """
+        output_cls = output_cls or sound_lib.output.Output
+        try:
+            return output_cls(), False
+        except Exception as exc:
+            logging.warning(
+                "[sound_system] BASS_Init on the default device failed (%s); trying other devices",
+                exc,
+            )
+        for device in range(1, self._FALLBACK_DEVICE_SCAN + 1):
+            try:
+                output = output_cls(device=device)
+                logging.warning("[sound_system] Using BASS device %s after the default failed", device)
+                return output, False
+            except Exception:
+                continue
+        logging.warning("[sound_system] No BASS output device works; starting with no sound")
+        return output_cls(device=0), True
+
+    def _announce_no_sound_fallback(self):
+        """Say, once the UI is up, that WinZapp started without sound."""
+        main_window = self.main_window
+        if getattr(main_window, "background_mode", False):
+            return
+
+        def _speak():
+            speak_output = getattr(main_window, "speak_output", None)
+            if speak_output is not None:
+                speak_output.output(main_window.i18n.t("audio_no_device_started_silent"))
+
+        wx.CallAfter(_speak)
+
     def start(self):
         self.enabled = True
-        self.output = sound_lib.output.Output()
+        self.output, silent = self._create_output()
+        if silent:
+            self._announce_no_sound_fallback()
         # Load BASS plugins AFTER Output() so BASS device is initialised
         opus_loaded = self._load_bass_plugin('bassopus.dll') or self._load_bass_plugin('bass_opus.dll')
         if not opus_loaded and _pybassopus is not None:
@@ -333,8 +386,8 @@ class SoundSystem:
         it — there is only one). An empty name means "system default".
 
         On failure the device is left on the system default (never in a
-        half-freed state) and, if `warn_on_failure`, a message box names the
-        device and explains playback fell back to the default. Returns
+        half-freed state) and, if `warn_on_failure`, the user is told once per
+        session, by speech, that playback fell back to the default. Returns
         whether the requested device is the one actually active afterwards.
         """
         self._configured_output_device = device_name or ""
@@ -435,18 +488,31 @@ class SoundSystem:
         return False
 
     def _warn_device_failure(self, kind: str, device_name: str):
-        """Show the "device failed to open" message box, unless running in
-        the no-UI --background autostart mode."""
+        """Say, once per session, that a configured device could not be
+        opened and the system default is used instead.
+
+        Spoken, never a message box: this runs at startup, where a modal box
+        sat on the UI thread in front of the queued Node spawn until the user
+        answered it, so an unattended launch with headphones unplugged ended
+        in "API failed to start in time" and the app closed. The setting is
+        not touched, so the device is used again once it is back. Skipped in
+        the no-UI --background autostart mode, as the box was.
+        """
+        announced = self._announced_device_failures
+        logging.warning(
+            "[sound_system] Configured %s device unavailable; using the system default",
+            kind,
+        )
+        if (kind, device_name) in announced:
+            return
+        announced.add((kind, device_name))
         if getattr(self.main_window, "background_mode", False):
             return
-        i18n = self.main_window.i18n
         key = "audio_device_failed_output" if kind == "output" else "audio_device_failed_input"
-        wx.CallAfter(
-            wx.MessageBox,
-            i18n.t(key).format(device=device_name),
-            i18n.t("error").format(app_name=self.main_window.app_name),
-            wx.OK | wx.ICON_WARNING,
-        )
+        text = self.main_window.i18n.t(key).format(device=device_name)
+        speak_output = getattr(self.main_window, "speak_output", None)
+        if speak_output is not None:
+            wx.CallAfter(speak_output.output, text)
 
     #: Floor between two output-device recoveries. See handle_playback_failure().
     _RECOVERY_COOLDOWN_SECONDS = 5.0
@@ -515,6 +581,52 @@ class SoundSystem:
             self._warn_device_failure("output", name)
         return True
 
+    def follows_default_output(self) -> bool:
+        """Whether the output or the effects play on "system default"."""
+        return not self._configured_output_device or not self._configured_effects_device
+
+    def follow_default_output(self) -> bool:
+        """Windows moved its default output: move what plays on "default".
+
+        Plugging in a wired headset often makes a new endpoint the default
+        while the speakers stay valid, so no stream fails and the failure
+        recovery above never runs: every other program moved to the headset
+        and WinZapp's sounds stayed on the speakers (report of 2026-11-18).
+        Taking it out did reach the recovery, but only after a sound had been
+        lost to the device that vanished. main_window/default_audio_devices.py
+        calls this when the default changes (UI thread).
+
+        The output is reinitialised only when it is on the default and BASS is
+        no longer on the default's index; the reinit invalidates every stream,
+        so the sounds are reloaded, and the failures of streams that were
+        playing must not start a recovery of their own (the cooldown is
+        armed). The effects are only re-pointed: their device is chosen at
+        every play(). Returns whether anything moved.
+        """
+        default = find_default_output_device_index()
+        if default is None:
+            return False   # no default right now: nothing to move to
+        reinitialised = False
+        if not self._configured_output_device and not self._output_device_is_healthy(-1):
+            if not self._reinit_output_device(-1, force=True):
+                return False
+            self._last_recovery_at = time.monotonic()
+            reinitialised = True
+        effects_moved = False
+        if not self._configured_effects_device and (
+                reinitialised or self._effects_device != default):
+            self.apply_effects_device("")
+            effects_moved = True
+        if not (reinitialised or effects_moved):
+            return False
+        logging.info("[sound_system] Windows default output changed; sounds moved to it")
+        if reinitialised:
+            try:
+                self.main_window.load_sounds()
+            except Exception:
+                logging.exception("[sound_system] load_sounds() failed after the default output moved")
+        return True
+
 
 
 # ── Sound event registry ────────────────────────────────────────────────────
@@ -528,7 +640,7 @@ class SoundSystem:
 SOUND_EVENTS: list[tuple[str, str]] = [
     ("startup", "startup.ogg"),
     ("error", "error.ogg"),
-    ("spelling_error", "textError.ogg"),
+    ("spelling_error", "spelling_error.ogg"),
     ("typing", "typing.ogg"),
     ("qrcode_loaded", "qrcode_loaded.ogg"),
     ("waiting_pairing", "waiting_pairing.ogg"),
@@ -549,9 +661,112 @@ SOUND_EVENTS: list[tuple[str, str]] = [
     ("call_incoming", "call_incoming.ogg"),
     ("call_ended", "call_ended.ogg"),
     ("message_sent", "message_sent.ogg"),
+    ("message_edit_saved", "message_sent.ogg"),
+    ("message_edited_foreground", "message_foreground.ogg"),
+    ("message_edited_background", "message_background.ogg"),
     ("audio_transition_next", "audio_transition_next.ogg"),
     ("audio_transition_end", "audio_transition_end.ogg"),
 ]
+
+_VIRTUAL_BUFFER_SOUND_EVENT_LABEL_KEYS: dict[str, str] = {
+    "message_foreground": "sound_event_message_foreground_virtual_buffer",
+    "message_background": "sound_event_message_background_virtual_buffer",
+}
+
+
+def sound_event_label_key(event_key: str, virtual_buffer: bool = False) -> str:
+    """The i18n key for *event_key*'s name in Settings > Event sounds."""
+    if virtual_buffer and event_key in _VIRTUAL_BUFFER_SOUND_EVENT_LABEL_KEYS:
+        return _VIRTUAL_BUFFER_SOUND_EVENT_LABEL_KEYS[event_key]
+    return f"sound_event_{event_key}"
+
+# An event a pack may not define sounds like the event it was derived from:
+# the pack's file for that event, and the user's own file for it when the
+# derived event has none (issue #824: an edit you saved sounds like a message
+# sent; someone else's edit like a message received).
+SOUND_EVENT_FALLBACKS: dict[str, str] = {
+    "message_edit_saved": "message_sent",
+    "message_edited_foreground": "message_foreground",
+    "message_edited_background": "message_background",
+}
+
+# Events that stay silent until the user turns them on in Sound Events.
+SOUND_EVENTS_OFF_BY_DEFAULT = frozenset({
+    "message_edited_foreground",
+    "message_edited_background",
+})
+
+
+def sound_event_enabled(event_cfg, event_key: str) -> bool:
+    """Whether a Sound Events entry is on: the stored choice, else its default."""
+    stored = event_cfg.get("enabled") if isinstance(event_cfg, dict) else None
+    if isinstance(stored, bool):
+        return stored
+    return event_key not in SOUND_EVENTS_OFF_BY_DEFAULT
+
+
+def sound_event_override_path(events_cfg, event_key: str) -> str:
+    """The user's own file for an event, inherited from the event it derives
+    from (SOUND_EVENT_FALLBACKS) when it has none of its own."""
+    events_cfg = events_cfg if isinstance(events_cfg, dict) else {}
+    own = (events_cfg.get(event_key) or {}).get("path", "")
+    if own:
+        return own
+    parent = SOUND_EVENT_FALLBACKS.get(event_key)
+    if parent:
+        return (events_cfg.get(parent) or {}).get("path", "") or ""
+    return ""
+
+# ── Old WhatsApp sounds (2016) ─────────────────────────────────────────────
+# An opt-in set of sounds recovered from WhatsApp Messenger 2.16.318 for
+# Android (2016), downloaded on request (core/classic_sounds_download.py) into
+# the default pack's classic/ folder (provenance: classic/SOURCE.md). Turned on from Settings > Sound Events
+# ("Use old WhatsApp sounds (2016)", settings key "classic_sounds" > "whatsapp_2016").
+# Until they are downloaded, or on a WhatsApp-only install (core/sound_selection
+# prunes classic/), resolution falls back to the active pack.
+CLASSIC_SOUNDS_FOLDER = "classic"
+
+# Events whose sound the option replaces, mapped to their file in classic/.
+# voicemsg_send gets voice_note_stop.wav: in 2016 stopping the recording and
+# sending the voice note was one action with this one sound — WhatsApp had
+# no separate "voice note sent" tone then (that arrived years later), so the
+# send moment is where the stop sound belongs. voicemsg_discard gets
+# voice_note_error.wav: the 2016 set has no cancel tone of its own and the
+# error sound is its only "negative" one.
+# Notification events (message_foreground / message_background) are
+# deliberately absent: only the received tone of the open chat changes.
+CLASSIC_EVENT_FILES: dict[str, str] = {
+    "message_current": "incomingshort.m4a",
+    "voicemsg_startrecording": "voice_note_start.wav",
+    "voicemsg_send": "voice_note_stop.wav",
+    "voicemsg_discard": "voice_note_error.wav",
+}
+
+# A sound the option ADDS for a moment that has no Sound Events entry of its
+# own: a voice recording that fails to start. No list row, no per-event
+# customization — silent unless the classic option is on.
+CLASSIC_ONLY_EVENT_FILES: dict[str, str] = {
+    "voicemsg_errorrecording": "voice_note_error.wav",
+}
+
+
+def resolve_classic_sound_path(default_pack, event_key: str) -> str:
+    """The classic (2016) file for *event_key*, or '' when there is none for
+    it or the file is not installed (a WhatsApp-only install prunes it)."""
+    name = CLASSIC_EVENT_FILES.get(event_key) or CLASSIC_ONLY_EVENT_FILES.get(event_key)
+    if not name or not default_pack:
+        return ""
+    path = _pack_relative_file(default_pack, f"{CLASSIC_SOUNDS_FOLDER}/{name}")
+    return path if path and os.path.isfile(path) else ""
+
+
+def classic_sounds_installed(default_pack) -> bool:
+    """Whether every classic (2016) file is present in the default pack.
+    False on a WhatsApp-only sound install (core/sound_selection prunes
+    classic/), where resolution quietly falls back to the active pack."""
+    keys = set(CLASSIC_EVENT_FILES) | set(CLASSIC_ONLY_EVENT_FILES)
+    return all(resolve_classic_sound_path(default_pack, key) for key in keys)
+
 
 # ── Soundpacks ───────────────────────────────────────────────────────────────
 # A soundpack is a subfolder of client/sounds/ containing a *.pack.json
@@ -646,14 +861,19 @@ def resolve_sound_event_path(active_pack, default_pack, event_key: str, override
     """
     if override_path and os.path.isfile(override_path):
         return override_path
-    if active_pack:
-        p = _pack_relative_file(active_pack, active_pack.get("events", {}).get(event_key, ""))
-        if p and os.path.isfile(p):
-            return p
-    if default_pack and default_pack is not active_pack:
-        p = _pack_relative_file(default_pack, default_pack.get("events", {}).get(event_key, ""))
-        if p and os.path.isfile(p):
-            return p
+    # A derived event (SOUND_EVENT_FALLBACKS) the pack does not define takes
+    # the pack's file for its parent before the default pack is asked, so a
+    # third-party pack keeps its own voice for edits too.
+    keys = [event_key]
+    if SOUND_EVENT_FALLBACKS.get(event_key):
+        keys.append(SOUND_EVENT_FALLBACKS[event_key])
+    for pack in (active_pack, default_pack if default_pack is not active_pack else None):
+        if not pack:
+            continue
+        for key in keys:
+            p = _pack_relative_file(pack, pack.get("events", {}).get(key, ""))
+            if p and os.path.isfile(p):
+                return p
     return ""
 
 
@@ -814,7 +1034,7 @@ class Sound(stream.FileStream):
         if self.event_key is not None and self.pack_id is not None:
             events = self.sound_system.main_window.settings.get("sound_events", {})
             pack_events = events.get(self.pack_id, {})
-            if not pack_events.get(self.event_key, {}).get("enabled", True):
+            if not sound_event_enabled(pack_events.get(self.event_key), self.event_key):
                 return
         try:
             # Route this effect channel to the pinned effects output device

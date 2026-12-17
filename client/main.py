@@ -46,7 +46,7 @@ import ctypes
 import ctypes.wintypes
 import uuid
 from urllib.parse import quote as _url_quote
-from accessible_output2 import outputs
+from core.speech_backend import outputs
 from core.accessible_speech import AccessibleSpeechOutput
 from core.sound_system import (
     SoundSystem, Sound, load_sound, SOUND_EVENTS,
@@ -79,7 +79,7 @@ from core.message_edit import (
     response_not_sent,
 )
 from core.i18n import I18n
-from core import connection_engine
+from core import accessible_ab, connection_engine
 from core import log_level
 from core.remote_deletions import (
     comparable_local_ids,
@@ -277,19 +277,34 @@ from main_window.win32_helpers import (  # noqa: F401
     BOOKMARK_ZERO_HOTKEY_ID,
 )
 from main_window.window_chrome import WindowChromeMixin
+from main_window.status_bar import StatusBarMixin
 from main_window.connection import ConnectionMixin
 from main_window.sync import SyncMixin
 from main_window.updates import UpdatesMixin
 from main_window.wpp_background_update import WppBackgroundUpdateMixin
+from main_window.start_hidden import start_hidden_wanted
 from main_window.window_lifecycle import WindowLifecycleMixin
 from main_window.chat_list import ChatListMixin
 from main_window.chat_lists import WhatsAppListsMixin
 from main_window.calls import CallsMixin
 from main_window.call_desktop_audio import DesktopCallAudioMixin
+from main_window.call_translation import CallTranslationMixin
+from main_window.call_captions import CallCaptionsMixin
 from main_window.call_participants import CallParticipantsMixin
+from main_window.call_links import CallLinksMixin
+from main_window.call_media_stall import CallMediaStallMixin
 from main_window.call_hotkeys import CallHotkeysMixin
+from main_window.virtual_buffer import VirtualBufferMixin
+from main_window.virtual_buffer_accounts import VirtualBufferAccountsMixin
+from main_window.virtual_buffer_chats import VirtualBufferChatsMixin
+from main_window.virtual_buffer_compose import VirtualBufferComposeMixin
+from main_window.virtual_buffer_links import VirtualBufferLinksMixin
+from main_window.virtual_buffer_speech import VirtualBufferSpeechMixin
+from main_window.default_audio_devices import DefaultAudioDevicesMixin
+from main_window.edit_alerts import EditAlertsMixin
 from main_window.identity import IdentityMixin
 from main_window.message_events import MessageEventsMixin
+from main_window.meta_ai_replies import MetaAiRepliesMixin
 from main_window.wpp_server import WppServerMixin
 from main_window.neonize_bridge import NeonizeBridgeMixin
 from main_window.manual_reconnect import ManualReconnectMixin
@@ -299,12 +314,16 @@ from main_window.poll_sending import PollSendingMixin
 from main_window.session_lifecycle import SessionLifecycleMixin
 from main_window.shortcuts import ShortcutsMixin
 from main_window.settings import SettingsMixin
+from main_window.global_settings_writer import GlobalSettingsWriterMixin
+from main_window.account_merge_ui import AccountMergeMixin
+from main_window.shortcut_sharing import ShortcutSharingMixin
 from main_window.session_tokens import SessionTokensMixin
 from main_window.chat_lock import ChatLockMixin
 from main_window.phone_chat_lock import PhoneChatLockMixin
 from main_window.account_link import AccountLinkMixin
 from main_window.chats_store import ChatsStoreMixin
 from main_window.groups import GroupsMixin
+from main_window.group_membership import GroupMembershipMixin
 from main_window.group_invitation_links import GroupInvitationLinksMixin
 from main_window.status_transcription import StatusTranscriptionMixin
 from main_window.contacts import ContactsMixin
@@ -319,14 +338,18 @@ from main_window.chat_events import ChatEventsMixin
 from main_window.contact_presence import ContactPresenceMixin
 from main_window.history import HistoryMixin
 from main_window.read_state import ReadStateMixin
+from main_window.away import AwayMixin
 from main_window.chat_actions import ChatActionsMixin
 from main_window.message_actions import MessageActionsMixin
+from main_window.expired_messages import ExpiredMessagesMixin
 from main_window.message_stars import MessageStarsMixin
 from main_window.community_comments import CommunityCommentsMixin
 from main_window.commerce import CommerceMixin
 from main_window.message_pins import MessagePinsMixin
 from main_window.quick_audio_devices import QuickAudioDevicesMixin
 from main_window.quick_chats import QuickChatsMixin
+from main_window.font_scale import FontScaleMixin
+from main_window.appearance import AppearanceMixin
 from main_window.message_ack import MessageAckMixin
 from main_window.whatsapp_privacy import WhatsAppPrivacyMixin
 from main_window.whatsapp_profile import WhatsAppProfileMixin
@@ -346,6 +369,7 @@ except Exception:
 
 class MainWindow(
     WindowChromeMixin,
+    StatusBarMixin,
     ConnectionMixin,
     SyncMixin,
     UpdatesMixin,
@@ -355,10 +379,23 @@ class MainWindow(
     WhatsAppListsMixin,
     CallsMixin,
     DesktopCallAudioMixin,
+    CallTranslationMixin,
+    CallCaptionsMixin,
     CallParticipantsMixin,
+    CallLinksMixin,
+    CallMediaStallMixin,
     CallHotkeysMixin,
+    VirtualBufferMixin,
+    VirtualBufferAccountsMixin,
+    VirtualBufferChatsMixin,
+    VirtualBufferComposeMixin,
+    VirtualBufferLinksMixin,
+    VirtualBufferSpeechMixin,
+    DefaultAudioDevicesMixin,
     IdentityMixin,
     MessageEventsMixin,
+    MetaAiRepliesMixin,
+    EditAlertsMixin,
     WppServerMixin,
     NeonizeBridgeMixin,
     ManualReconnectMixin,
@@ -368,13 +405,19 @@ class MainWindow(
     SessionLifecycleMixin,
     ShortcutsMixin,
     QuickChatsMixin,
+    FontScaleMixin,
+    AppearanceMixin,
     SettingsMixin,
+    GlobalSettingsWriterMixin,
+    AccountMergeMixin,
+    ShortcutSharingMixin,
     SessionTokensMixin,
     ChatLockMixin,
     PhoneChatLockMixin,
     AccountLinkMixin,
     ChatsStoreMixin,
     GroupsMixin,
+    GroupMembershipMixin,
     GroupInvitationLinksMixin,
     StatusTranscriptionMixin,
     ContactsMixin,
@@ -389,8 +432,10 @@ class MainWindow(
     ContactPresenceMixin,
     HistoryMixin,
     ReadStateMixin,
+    AwayMixin,
     ChatActionsMixin,
     MessageActionsMixin,
+    ExpiredMessagesMixin,
     MessageStarsMixin,
     CommunityCommentsMixin,
     CommerceMixin,
@@ -446,8 +491,19 @@ class MainWindow(
         self.resume_pending = resume_pending
         self.registry = registry
         self.global_dir = global_dir
+        # One incremental controller per account/window, before any UI can
+        # record. init_UI() enters MainLoop inside this constructor, so
+        # initializing it after MainWindow(...) returns is too late.
+        # Construction only creates locks/state, not a model or audio device.
+        from core.incremental_denoise import IncrementalDenoiseController
+        self._incremental_controller = IncrementalDenoiseController()
         # Locks and saving state (initialized early to prevent AttributeErrors on early saves/migrations)
-        self._save_lock = threading.Lock()
+        self._save_lock = threading.Lock()        # settings.json
+        self._data_save_lock = threading.Lock()   # save_data() (database)
+        self._init_settings_write_state()         # global/app.json writer
+        # sys.exit() paths do not go through _perform_shutdown().
+        atexit.register(self._flush_pending_settings_save)
+        self._report_shared_save_failures()
         self._save_timer = None
         self._save_timer_lock = threading.Lock()
         # Guards the _shutting_down check-and-set in _perform_shutdown() and
@@ -589,6 +645,8 @@ class MainWindow(
         self.connect = Connect(self)
         self.i18n = I18n(self)
         self.i18n.get_language()
+        # Needs the shared settings, and the strings a failed write is told with.
+        self._resume_pending_changes()
         # Published as soon as i18n exists, not at the end of __init__: if
         # anything further down this constructor raises (issue #104 — a
         # missing constructor argument deep in a sub-panel's init_UI()), the
@@ -608,6 +666,9 @@ class MainWindow(
         # Windows default and warns — settings.json itself is left untouched
         # so the same device is retried on the next launch.
         self._apply_configured_audio_devices()
+        # Sounds on "system default" follow Windows' default from now on
+        # (a headset plugged in): main_window/default_audio_devices.py.
+        self._start_default_output_follow()
 
         # ── Auto-updater ──────────────────────────────────────────────────────
         # Schedule the update checker on the event loop early (but after i18n
@@ -1420,8 +1481,14 @@ class MainWindow(
         controls.Add(self.voice_call_window_video_button, 0, wx.ALL, 8)
         call_sizer.Add(controls, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
         call_sizer.Add(self.voice_call_window_participants_button, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        self.voice_call_window_waiting_room_button = self._make_call_waiting_room_button(call_panel)
+        call_sizer.Add(self.voice_call_window_waiting_room_button, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
         self.voice_call_window_desktop_audio_button = self._make_call_desktop_audio_button(call_panel)
         call_sizer.Add(self.voice_call_window_desktop_audio_button, 0, wx.ALL, 8)
+        self.voice_call_window_translation_button = self._make_live_translation_button(call_panel)
+        call_sizer.Add(self.voice_call_window_translation_button, 0, wx.ALL, 8)
+        self.voice_call_window_captions_button = self._make_call_captions_button(call_panel)
+        call_sizer.Add(self.voice_call_window_captions_button, 0, wx.ALL, 8)
         call_panel.SetSizer(call_sizer)
         self._call_window_sizer = call_sizer
         self.voice_call_window.Bind(wx.EVT_CLOSE, self._on_voice_call_window_close)
@@ -1437,6 +1504,7 @@ class MainWindow(
         self.ID_CALL_VIDEO    = wx.NewIdRef()  # toggle video        (Ctrl+V)
         self.ID_CALL_PROMOTE  = wx.NewIdRef()  # voice -> video      (Ctrl+P)
         self.ID_CALL_PARTICIPANTS = wx.NewIdRef()  # call participants (Ctrl+Shift+P)
+        self.ID_CALL_CAPTIONS = wx.NewIdRef()  # live captions     (Ctrl+Shift+X)
         call_accel_tbl = make_shortcut_table(self, 'call', [
             (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord("Q"), self.ID_CALL_END),
             (wx.ACCEL_CTRL,                  ord("M"), self.ID_CALL_MUTE),
@@ -1444,6 +1512,7 @@ class MainWindow(
             (wx.ACCEL_CTRL,                  ord("V"), self.ID_CALL_VIDEO),
             (wx.ACCEL_CTRL,                  ord("P"), self.ID_CALL_PROMOTE),
             (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord("P"), self.ID_CALL_PARTICIPANTS),
+            (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord("X"), self.ID_CALL_CAPTIONS),
         ], target=self.voice_call_window)
         self.voice_call_window.SetAcceleratorTable(call_accel_tbl)
         self.voice_call_window.Bind(wx.EVT_MENU, self.end_active_call,          id=self.ID_CALL_END)
@@ -1452,6 +1521,7 @@ class MainWindow(
         self.voice_call_window.Bind(wx.EVT_MENU, self.toggle_call_video,        id=self.ID_CALL_VIDEO)
         self.voice_call_window.Bind(wx.EVT_MENU, self.promote_call_to_video,    id=self.ID_CALL_PROMOTE)
         self.voice_call_window.Bind(wx.EVT_MENU, self._show_active_call_participants, id=self.ID_CALL_PARTICIPANTS)
+        self.voice_call_window.Bind(wx.EVT_MENU, self._on_call_captions_command, id=self.ID_CALL_CAPTIONS)
         self.voice_call_window.Hide()
 
         self.main_panel = wx.Panel(self)
@@ -1471,6 +1541,9 @@ class MainWindow(
         self.status_panel.Hide()
         self.calls_panel = CallsPanel(self, self.content_panel)
         self.calls_panel.Hide()
+        from ui.contacts_panel import ContactsPanel
+        self.contacts_panel = ContactsPanel(self, self.content_panel)
+        self.contacts_panel.Hide()
         # Communities (Alt+8) and Channels (Alt+9): panels like Calls
         from ui.dialogs.communities import CommunitiesPanel
         from ui.dialogs.channels import ChannelsPanel
@@ -1490,6 +1563,7 @@ class MainWindow(
         content_sizer.Add(self.calls_panel, 1, wx.EXPAND)
         content_sizer.Add(self.communities_panel, 1, wx.EXPAND)
         content_sizer.Add(self.channels_panel, 1, wx.EXPAND)
+        content_sizer.Add(self.contacts_panel, 1, wx.EXPAND)
         self.content_panel.SetSizer(content_sizer)
 
         # Main panel: nav sidebar on left, content on right
@@ -1504,7 +1578,10 @@ class MainWindow(
         frame_sizer.Add(self.main_panel, 1, wx.EXPAND)
         self.SetSizer(frame_sizer)
 
+        self.install_status_bar()
         self.create_accelerator_table()
+        self.install_font_scale()
+        self.install_appearance()
         logging.info("[init_UI] panels built — building menu bar")
 
         # ── Menu bar ──────────────────────────────────────────────────────────
@@ -1518,6 +1595,7 @@ class MainWindow(
         self.Bind(wx.EVT_TIMER,    self._on_presence_timer,   self._presence_timer)
         self.Bind(wx.EVT_ACTIVATE, self._on_window_activate)
         wx.CallAfter(self._sync_online_presence)
+        self._init_away()  # after N minutes without interaction: away (core/away_mode.py)
         self.Bind(wx.EVT_CHAR_HOOK, self._on_chat_lock_char_hook)
         self._presence_debounce_timer = None
 
@@ -1526,7 +1604,12 @@ class MainWindow(
         # True while the window is physically hidden to tray (set in _on_close,
         # cleared in restore_window).  Used to suppress tray-tooltip redraws
         # while the window is visible — prevents NVDA focus disruption.
-        self._window_hidden = self.background_mode
+        # Also hidden at a start with "start in the tray" on (start_hidden.py).
+        self._start_hidden = (not self.background_mode and not self._just_paired) and start_hidden_wanted(
+            self.settings.get("general", {}),
+            bool(self.settings.get("privateinfo", {}).get("paired")),
+        )
+        self._window_hidden = self.background_mode or self._start_hidden
         logging.info("[init_UI] menu bar built — initializing tray icon")
         self._init_tray()
         logging.info("[init_UI] tray icon initialized")
@@ -1538,6 +1621,7 @@ class MainWindow(
         # ── Global hotkey ─────────────────────────────────────────────────────
         self._hotkey_manager = None
         self._apply_global_hotkey()
+        self._sync_virtual_buffer_hotkeys()
         logging.info("[init_UI] global hotkey applied — showing window")
 
         # Intercept window-close: hide to tray instead of quitting (when tray active)
@@ -1610,7 +1694,12 @@ class MainWindow(
 
         # In background mode the window is intentionally hidden; it can be
         # restored later by a second instance or a future tray-icon action.
-        if not self.background_mode:
+        if self._start_hidden:
+            # Nothing is shown and nothing takes focus; the startup sound
+            # still plays so the person knows WinZapp is running.
+            logging.info("[init_UI] starting hidden in the tray (start_hidden)")
+            self.play_startup_sound()
+        elif not self.background_mode:
             # Reported by several users: the window used to open at wx's
             # computed "best size" (small, based on the sizer contents)
             # instead of maximized, which is especially awkward for the
@@ -2025,9 +2114,14 @@ if __name__ == "__main__":
                 "WinZapp", 0x40)
             sys.exit(0)
         elif _mode == "first_run":
-            _acc = _registry.add("default", state="pending")
-            _account_id = _acc["id"]
-            _resume_pending = True
+            # A portable copy may start on the installed copy's accounts
+            # instead of linking one more device (installed_account_copy.py).
+            from installed_account_copy import start_portable_on_installed_accounts
+            _account_id = None if background else start_portable_on_installed_accounts(
+                _registry, gd, _startup_i18n())
+            _resume_pending = _account_id is None
+            if _account_id is None:
+                _account_id = _registry.add("default", state="pending")["id"]
         elif _mode == "autostart_boot":
             # Boot launcher: open foreground here, spawn the rest in background.
             from account_launcher import build_launch_command
@@ -2081,6 +2175,20 @@ if __name__ == "__main__":
                 _reason, background=background, account_id=_account_id,
                 release=lambda: update_coord.release_runtime_lease(gd, _runtime_lease))
 
+        # Issue #1023: an account copied from another WinZapp is the same
+        # linked device; never connect while that copy is open.
+        try:
+            from core import account_merge
+            if account_merge.origin_copy_running(app_paths.data_path()):
+                startup_exit_notice.leave_startup(
+                    startup_exit_notice.ORIGIN_COPY_RUNNING, background=background,
+                    account_id=_account_id,
+                    release=lambda: update_coord.release_runtime_lease(gd, _runtime_lease))
+        except SystemExit:
+            raise
+        except Exception:
+            logging.exception("[startup] could not tell whether the origin copy is open")
+
         setup_logging()
         logging.info("Instance lock acquired for account %s (%s).", _account_id, _account_name)
         # "Connect all accounts at startup" (account manager check box): open the
@@ -2104,6 +2212,7 @@ if __name__ == "__main__":
             logging.exception("[startup] connecting all accounts failed")
         logging.info("Creating wx.App...")
         app = wx.App()
+        accessible_ab.apply(wx, enabled_by_setting=accessible_ab.setting_enabled_in(gd))
         # WinZapp only ever exits on purpose (real_exit(), the tray, Windows
         # ending the session). wx's default is to end the main loop when the
         # last VISIBLE top-level window goes away — and with the main window

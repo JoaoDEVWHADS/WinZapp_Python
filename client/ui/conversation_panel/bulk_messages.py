@@ -10,10 +10,18 @@ import os
 import pyperclip
 import threading
 import wx
+from ui.conversation_panel.bulk_copy_plan import split_copy_selection
 from ui.conversation_panel.media_paths import _SAVEABLE_MESSAGE_TYPES
-from core.message_copy_format import format_copied_message
+from core.locale_format import get_datetime_format
+from core.message_copy_format import (
+    copy_asks_first, copy_fields_from_settings,
+    format_copy_line)
 from core.call_log import is_call_log
 from core.reply_failure import is_missing_quote_failure
+from ui.conversation_panel.delete_dialog_keys import (
+    bind_enter_confirms_delete, delete_needs_dialog)
+from ui.dialogs.confirmation_prefs import (
+    CONFIRM_DELETE_MESSAGE, confirmation_enabled)
 from core.save_location import resolve_save_dialog_folder
 
 
@@ -22,37 +30,59 @@ class BulkMessagesMixin:
     """
 
     def _on_mass_copy_messages(self, event):
-        """Copy every selected plain-text message to the clipboard as one
-        WhatsApp-export-style block of text, one line per message formatted
-        "<date> <time> - <sender>: <text>" — the date/time pattern follows
-        the active app language's datetime_fmt through
-        core.message_copy_format, independently of the Windows regional
-        format used by timestamps displayed elsewhere in the interface.
-        Other message types (media, location, contact cards, ...) are
-        silently skipped, same as how _on_menu_copy_message only ever
-        handles "conversation"/"extendedTextMessage". Order follows
+        """Copy every selected message to the clipboard.
+
+        Text messages become one block, one line per message. Which fields a
+        line holds and in what order is the user's copy format (Settings >
+        Messages; asked first when "ask before copying" is on), by default
+        "<date> <time> - <sender>: <text>". The date and time follow the
+        Windows regional format, the active language's datetime_fmt being
+        only the fallback when Windows cannot say.
+
+        Documents, photos, videos and audio are copied as files (CF_HDROP), so
+        one paste in Windows Explorer drops them all. A selection of both puts
+        the text block and the files on the clipboard together: Explorer
+        pastes the files, a text field pastes the text. Other message types
+        (location, contact cards, ...) are silently skipped, same as how
+        _on_menu_copy_message only ever handles text. Order follows
         _sorted_messages, not set iteration order, same as the other mass
         message actions."""
         if not self.selected_messages: return
         i18n = self.main_window.i18n
-        _TEXT_TYPES = ("conversation", "extendedTextMessage")
+        selected = [
+            m for m in self._sorted_messages
+            if not self._is_separator(m)
+            and m.get("key", {}).get("id") in self.selected_messages
+        ]
+        text_msgs, file_msgs = split_copy_selection(selected)
+        fields = copy_fields_from_settings(self.main_window.settings)
+        if text_msgs and copy_asks_first(self.main_window.settings):
+            from ui.dialogs.copy_format_dialog import edit_copy_format
+            fields = edit_copy_format(self, self.main_window)
+            if fields is None:
+                return
+        datetime_format = get_datetime_format(i18n.t("datetime_fmt"))
         lines = []
-        for m in self._sorted_messages:
-            if self._is_separator(m) or m.get("key", {}).get("id") not in self.selected_messages:
-                continue
-            msg_type = m.get("messageType", "")
-            if msg_type not in _TEXT_TYPES:
-                continue
+        for m in text_msgs:
             text = self._message_text_with_names(m)
             if not text:
                 continue
             sender = self._sender_label(m)
             ts = self._extract_timestamp(m)
-            lines.append(format_copied_message(
-                ts, sender, text, i18n.t("datetime_fmt")))
+            lines.append(format_copy_line(
+                ts, sender, text, fields, datetime_format))
 
-        if not lines:
+        if not lines and not file_msgs:
             self.main_window.output(i18n.t("copy_selected_nothing_to_copy"), interrupt=True)
+            return
+
+        copied_ids = list(self.selected_messages)
+        if file_msgs:
+            # Staging decrypts (and may download) files, so it runs off the
+            # main thread and announces its own outcome.
+            self.selected_messages.clear()
+            self._refresh_message_rows_by_ids(copied_ids)
+            self._start_bulk_copy_with_files("\n".join(lines), file_msgs)
             return
 
         try:
@@ -61,16 +91,16 @@ class BulkMessagesMixin:
             self.main_window.output(i18n.t("msg_copy_error"), interrupt=True)
             return
 
-        copied_ids = list(self.selected_messages)
         self.selected_messages.clear()
         self._refresh_message_rows_by_ids(copied_ids)
         self.main_window.output(i18n.t("messages_copied_bulk"), interrupt=True)
 
-    def _mass_message_targets(self, flag: str) -> "tuple[list, list]":
+    def _mass_message_targets(self, flag: str, carrying: bool = False) -> "tuple[list, list]":
         """(messages to act on, all selected ids) for a mass message action.
 
         Targets are real messages in the current selection that don't already
-        carry *flag* — system events are filtered here rather than left to
+        carry *flag* (or, with *carrying*, that do: the ones to undo it on).
+        System events are filtered here rather than left to
         each single-message handler's own _reject_system_event_action guard,
         so a mixed selection doesn't announce "unavailable" once per system
         event. Order follows _sorted_messages, not set iteration order, same
@@ -81,7 +111,7 @@ class BulkMessagesMixin:
             if not self._is_separator(m)
             and not self._is_system_event(m)
             and m.get("key", {}).get("id") in self.selected_messages
-            and not m.get(flag)
+            and bool(m.get(flag)) is carrying
         ]
         return targets, list(self.selected_messages)
 
@@ -109,7 +139,22 @@ class BulkMessagesMixin:
         self._sync_message_stars(jid, to_star, True)
 
     def _on_mass_pin_messages(self, event):
-        """Pin every not-yet-pinned selected message via WhatsApp's own
+        """Pin every not-yet-pinned selected message (see _mass_set_pinned)."""
+        self._mass_set_pinned(True)
+
+    def _on_mass_unpin_messages(self, event):
+        """Unpin every pinned selected message (see _mass_set_pinned)."""
+        self._mass_set_pinned(False)
+
+    def _selection_all_pinned(self) -> bool:
+        """True when there is a selection and every real message in it is
+        pinned: Ctrl+Shift+P then unpins them instead of pinning."""
+        to_pin, _ids = self._mass_message_targets("pinInChat")
+        pinned, _ids = self._mass_message_targets("pinInChat", carrying=True)
+        return bool(self.selected_messages) and bool(pinned) and not to_pin
+
+    def _mass_set_pinned(self, pin: bool):
+        """Pin (or unpin) the selected messages via WhatsApp's own
         message-pin feature (visible to everyone in the chat, unlike star).
 
         Applies the optimistic update to the whole batch and repaints once.
@@ -124,25 +169,32 @@ class BulkMessagesMixin:
         """
         if not self.selected_messages: return
         i18n = self.main_window.i18n
-        to_pin, ids = self._mass_message_targets("pinInChat")
+        to_pin, ids = self._mass_message_targets("pinInChat", carrying=not pin)
+        jid = self.conversation.get("remoteJid", "") if self.conversation else ""
+        channel = jid.endswith("@newsletter")
+        if channel:
+            # Only a channel's owner and admins pin its updates, through the
+            # channel's own write (channel_conversation.py).
+            to_pin = [m for m in to_pin if self._can_pin_channel_update(m)]
         self.selected_messages.clear()
         if not to_pin:
             self._refresh_message_rows_by_ids(ids)
             self.main_window.output(i18n.t("mass_nothing_to_do"), interrupt=True)
             return
 
-        jid = self.conversation.get("remoteJid", "") if self.conversation else ""
         if not jid:
             self._refresh_message_rows_by_ids(ids)
             return
 
         for m in to_pin:
-            m["pinInChat"] = True
+            m["pinInChat"] = pin
         self._pinned_messages_state_changed(to_pin, jid)
         self._persist_message_local_flags(jid, to_pin)
         self.main_window._schedule_save()
         self._repaint_or_repopulate(ids)   # see _on_mass_star_messages on `ids`
-        self.main_window.output(i18n.t("success_pin_bulk"), interrupt=True)
+        self.main_window.output(
+            i18n.t("success_pin_bulk") if pin else i18n.t("success_unpin_bulk"),
+            interrupt=True)
 
         # Keys are copied now: the message dicts can be replaced underneath us
         # by a resync while the requests are still in flight.
@@ -154,25 +206,26 @@ class BulkMessagesMixin:
             failed = []
             for m, k in items:
                 try:
-                    ok = self.main_window.pin_message(j, k, True)
+                    ok = (self._write_channel_pin(j, m, pin) if channel
+                          else self.main_window.pin_message(j, k, pin))
                 except Exception as exc:
-                    logging.warning("[_on_mass_pin_messages] pin_message raised for %s: %s",
+                    logging.warning("[_mass_set_pinned] pin=%s raised for %s: %s", pin,
                                     k.get("id", ""), exc)
                     ok = False
                 if not ok:
                     failed.append(m)
             if failed:
-                wx.CallAfter(self._on_mass_pin_failed, failed, j, n)
+                wx.CallAfter(self._on_mass_pin_failed, failed, j, n, pin)
             wx.CallAfter(self._finish_pinned_message_write, job)
 
         threading.Thread(target=_do, daemon=True).start()
 
-    def _on_mass_pin_failed(self, failed: list, jid: str, total: int):
+    def _on_mass_pin_failed(self, failed: list, jid: str, total: int, attempted_pin=True):
         """Roll back the optimistic pins the server rejected, all at once
         (main thread) — one repaint and one dialog carrying the count, rather
         than _on_pin_message_failed()'s per-message repaint + modal."""
         for m in failed:
-            m["pinInChat"] = False
+            m["pinInChat"] = not attempted_pin
         self._pinned_messages_state_changed(failed, jid)
         self._persist_message_local_flags(jid, failed)
         self.main_window._schedule_save()
@@ -180,8 +233,9 @@ class BulkMessagesMixin:
             self._repaint_or_repopulate([m.get("key", {}).get("id", "") for m in failed])
         i18n = self.main_window.i18n
         wx.MessageBox(
-            f"{i18n.t('pin_message_failed')} ({len(failed)}/{total})",
-            i18n.t("pin_message"),
+            (i18n.t("pin_message_failed") if attempted_pin
+             else i18n.t("unpin_message_failed")) + f" ({len(failed)}/{total})",
+            i18n.t("pin_message" if attempted_pin else "unpin_message").replace("&", ""),
             wx.OK | wx.ICON_WARNING,
         )
 
@@ -331,47 +385,58 @@ class BulkMessagesMixin:
         else:
             any_eligible = any(_can_delete_for_all(m) for m in msgs_to_delete)
 
-            dlg = wx.Dialog(
-                self,
-                title=i18n.t("delete_messages_bulk_title"),
-                style=wx.DEFAULT_DIALOG_STYLE,
-            )
-            panel = wx.Panel(dlg)
-            sizer = wx.BoxSizer(wx.VERTICAL)
+            # Only "for me" possible and the confirmation off: nothing to ask
+            # (issue #1045); the media follows the Settings default.
+            if not delete_needs_dialog(
+                any_eligible,
+                confirmation_enabled(self.main_window, CONFIRM_DELETE_MESSAGE),
+            ):
+                for_everyone = False
+                delete_media = self._delete_media_default()
+            else:
 
-            rb_me = wx.RadioButton(panel, label=i18n.t("delete_for_me"), style=wx.RB_GROUP)
-            rb_me.SetValue(True)
-            sizer.Add(rb_me, 0, wx.ALL, 8)
+                dlg = wx.Dialog(
+                    self,
+                    title=i18n.t("delete_messages_bulk_title"),
+                    style=wx.DEFAULT_DIALOG_STYLE,
+                )
+                panel = wx.Panel(dlg)
+                sizer = wx.BoxSizer(wx.VERTICAL)
 
-            rb_all = None
-            if any_eligible:
-                rb_all = wx.RadioButton(panel, label=i18n.t("delete_for_everyone"))
-                sizer.Add(rb_all, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+                rb_me = wx.RadioButton(panel, label=i18n.t("delete_for_me"), style=wx.RB_GROUP)
+                rb_me.SetValue(True)
+                sizer.Add(rb_me, 0, wx.ALL, 8)
 
-            media_box = self._add_delete_media_checkbox(panel, sizer, msgs_to_delete)
+                rb_all = None
+                if any_eligible:
+                    rb_all = wx.RadioButton(panel, label=i18n.t("delete_for_everyone"))
+                    sizer.Add(rb_all, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
-            btn_sizer  = wx.StdDialogButtonSizer()
-            ok_btn     = wx.Button(panel, wx.ID_OK,     label=i18n.t("delete_messages_bulk_title"))
-            cancel_btn = wx.Button(panel, wx.ID_CANCEL, label=i18n.t("cancel"))
-            btn_sizer.AddButton(ok_btn)
-            btn_sizer.AddButton(cancel_btn)
-            btn_sizer.Realize()
-            sizer.Add(btn_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+                media_box = self._add_delete_media_checkbox(panel, sizer, msgs_to_delete)
 
-            panel.SetSizer(sizer)
-            dlg_sizer = wx.BoxSizer(wx.VERTICAL)
-            dlg_sizer.Add(panel, 1, wx.EXPAND)
-            dlg.SetSizer(dlg_sizer)
-            dlg.Fit()
-            dlg.CentreOnParent()
+                btn_sizer  = wx.StdDialogButtonSizer()
+                ok_btn     = wx.Button(panel, wx.ID_OK,     label=i18n.t("delete_messages_bulk_title"))
+                cancel_btn = wx.Button(panel, wx.ID_CANCEL, label=i18n.t("cancel"))
+                btn_sizer.AddButton(ok_btn)
+                btn_sizer.AddButton(cancel_btn)
+                btn_sizer.Realize()
+                sizer.Add(btn_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
-            result       = dlg.ShowModal()
-            for_everyone = rb_all.GetValue() if rb_all else False
-            delete_media = media_box.GetValue() if media_box else True
-            dlg.Destroy()
+                panel.SetSizer(sizer)
+                dlg_sizer = wx.BoxSizer(wx.VERTICAL)
+                dlg_sizer.Add(panel, 1, wx.EXPAND)
+                dlg.SetSizer(dlg_sizer)
+                dlg.Fit()
+                dlg.CentreOnParent()
+                bind_enter_confirms_delete(dlg)
 
-            if result != wx.ID_OK:
-                return
+                result       = dlg.ShowModal()
+                for_everyone = rb_all.GetValue() if rb_all else False
+                delete_media = media_box.GetValue() if media_box else True
+                dlg.Destroy()
+
+                if result != wx.ID_OK:
+                    return
 
         # Only messages whose effective scope is "for me" disappear from
         # WinZapp. A successful revoke-for-everyone must keep its row so the

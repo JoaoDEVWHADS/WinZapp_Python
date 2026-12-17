@@ -5,7 +5,7 @@ A media's link expires after a few weeks (the download fails with 403, 404 or
 WhatsApp Web sends a *media retry receipt* and the phone answers with a
 notification, encrypted with the media key, carrying the new `directPath`.
 whatsmeow has both halves; WinZapp's neonize build exports them
-(`send_media_retry`, `decrypt_media_retry`, `MediaRetryEv`; patch neonize 0023).
+(`send_media_retry`, `decrypt_media_retry`, `MediaRetryEv`; patch neonize 0021).
 
 `download_async` is what `GET /message/get-media` (server.py) calls: it tries the
 download as before and, only when it failed with an expired-link answer,
@@ -69,6 +69,26 @@ class RetriedUnreadable(RuntimeError):
     code = "media_retry_unreadable"
 
 
+#: the code of a stored message that has no media record (issue #1242)
+DETAILS_MISSING_CODE = "media_details_missing"
+
+
+def missing_record_answer(stored_message):
+    """(HTTP status, body) for a download of a message with no media record.
+
+    A message the store holds but whose media record it never kept (an old
+    one of a history sync, which can carry the message without the key and path
+    of its media) cannot be downloaded, and the phone cannot be asked for it: a
+    retry needs the media key. That is 410 with a code, so the client says so and
+    remembers the media as unavailable; a message the store does not know is
+    still a plain 404 "media not found".
+    """
+    if isinstance(stored_message, dict) and stored_message.get("type") not in (None, "chat"):
+        return 410, {"status": "error", "message": "media details not kept",
+                     "code": DETAILS_MISSING_CODE}
+    return 404, {"status": "error", "message": "media not found"}
+
+
 def failure_code(error) -> str:
     """The code the client words its message by, or "" for any other fault."""
     return getattr(error, "code", "") if isinstance(
@@ -116,14 +136,14 @@ def retry_request(parsed, media_key: bytes) -> dict:
 
 def decrypt_request(event, media_key: bytes) -> dict:
     """The body of `decrypt_media_retry` for a `MediaRetryEv`."""
-    has_error = event.HasField("ErrorCode")
+    has_error = event.HasField("Error")        # neonize's own MediaRetryError
     return {
         "media_key": base64.b64encode(media_key).decode(),
         "message_id": event.MessageID,
         "ciphertext": base64.b64encode(bytes(event.Ciphertext)).decode(),
         "iv": base64.b64encode(bytes(event.IV)).decode(),
         "has_error": has_error,
-        "error_code": event.ErrorCode if has_error else 0,
+        "error_code": event.Error.Code if has_error else 0,
     }
 
 
@@ -274,6 +294,10 @@ class Answers:
         with self._lock:
             self._waiting.pop(msg_id, None)
 
+    def waiting(self, msg_id):
+        with self._lock:
+            return msg_id in self._waiting
+
 
 def ask_phone(client, answers, parsed, media, timeout=TIMEOUT):
     """Asks the phone to upload the media again and returns the new direct path;
@@ -357,7 +381,7 @@ async def download_async(s, message, msgid, download):
 
 
 def register_events(cli, s):
-    """Wires the phone's answer (`MediaRetryEv`, WinZapp's neonize build) to the
+    """Wires the phone's answer (`MediaRetryEv`, neonize's own event) to the
     session `s` and creates `s.media_retries`. Called on neonize's thread."""
     import neonize.events as nev
 

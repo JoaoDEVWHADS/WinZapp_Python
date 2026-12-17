@@ -1,0 +1,987 @@
+V3.1.0.0
+
+Toto vydání přináší opravy oproti verzi 3.0.0.0.
+
+NOVINKY
+
+- Okno: návrat WinZappu z oznamovací oblasti (ikonou v oznamovací oblasti) s otevřeným chatem teď přesune fokus tam, kam určuje "Po otevření chatu přejít na:" (Nastavení > Chaty), a ne na seznam chatů. Chat vybraný klávesami chatů virtuálního bufferu z jiného programu se teď otevře hned po návratu do WinZappu, takže čtečka obrazovky už nepřečte nejdřív seznam chatů, aby pak přeskočila na zprávy. U globální zkratky rozhoduje volba "Při obnovení programu z oznamovací oblasti globální zkratkou přejít na" (Nastavení > Rozhraní): ovládací prvek, na kterém byl před zavřením okna fokus, nebo vždy seznam chatů.
+- Zprávy: když stahujete starou hlasovou zprávu, fotku nebo jiný soubor, který přišel z historie WhatsAppu bez klíče a adresy ke stažení, Neonize nyní požádá telefon, aby zprávu poslal znovu, a pak soubor stáhne. Pokud telefon neodpoví včas, WinZapp vás požádá, abyste to zkusili později; pokud údaje nemá, upozornění to řekne místo tvrzení, že odkaz vypršel (issue 1242). Platí to i pro soubory, které WinZapp zobrazuje, ale most Neonize je nikdy neuložil.
+- Zprávy: zpráva smazaná pro všechny se už po opuštění chatu a jeho opětovném otevření nevrací s původním obsahem. Oznámení o smazané zprávě nyní nahrazuje všechny uložené kopie zprávy, i ty uložené pod jinou podobou čísla kontaktu (issue 1238).
+- Hovory: neuronové potlačení šumu mikrofonu se už uprostřed hovoru nevypíná (a nezůstává vypnuté do jeho konce), když sdílíte zvuk plochy. Zátěž se nyní měří procesorovým časem, který zvukové vlákno skutečně spotřebuje, takže vlákno čekající na vytíženém počítači se už nepovažuje za model, který nestíhá (issue 1233).
+- Nastavení (issue 1203): "Chaty" jsou nyní samostatná kategorie v seznamu, mezi Rozhraním a Přístupností, a ne okno otevřené tlačítkem v Rozhraní. Možnosti výběru, Esc a neodeslané zprávy se přesunuly do okna "Výběr a koncepty", které otevírá tlačítko v Rozhraní. Možnosti jsou stejné a některá písmena zkratek Alt u popisků se změnila.
+- Nastavení > Rozhraní (issue 1203): potvrzení už nemají vlastní tlačítko a okno; jsou seznamem "Potvrzení" přímo na stránce, s jedním zaškrtávacím políčkem pro každou otázku (zaškrtnuto, WinZapp se ptá). Mezerník nebo Enter řádek zaškrtne a odškrtne a vyhledávání v nastavení každé najde.
+- Aktualizace: když servery GitHubu odpovědí na stahování chybovou stránkou (například chyba 618), WinZapp nyní ohlásí selhání stahování a nechá vás zkusit to znovu, místo aby tvrdil, že ověřovací soubor aktualizace je neplatný.
+- Nastavení (issue 1203): Ctrl+F přeskočí z libovolné stránky přímo do vyhledávacího pole a výsledky hledání nyní zobrazují název pole bez koncové dvojtečky.
+- Hlasové zprávy: v okně redukce šumu (Nastavení > Zvuk) mají motory vedle Neurálního a šumové brány dvě další úrovně: "Střední (SpeexDSP)" a "Lehká (WebRTC)". Obě vyčistí celou nahrávku při odeslání a nestahuje se žádný model. Pokud zvolený motor nelze spustit, použije se základní potlačení šumu a WinZapp to oznámí.
+- Nastavení: ukládání nastavení už nečeká na databázi zpráv, na jiný účet ani na pomalý disk, takže okno ani čtečka obrazovky se při ukládání nezasekávají.
+
+- Port lokálního API: volba „Spouštět místní API na pevném portu” v pokročilém nastavení nyní platí i pro engine Neonize (port mostu), nejen pro WPPConnect, a nadále se projeví při dalším spuštění WinZappu. U Neonize se port ukládá pro celou kopii WinZappu a platí pro všechny účty, protože sdílejí jeden most (u WPPConnect zůstává zvlášť pro každý účet); políčko ukazuje port enginu vybraného v Nastavení > Připojení. Dvě kopie WinZappu teď mohou běžet s Neonize, každá na vlastním portu. Pokud už most běží na jiném portu, WinZapp nespustí druhý a oznámí to. Když port používá jiný program (Neonize nebo pevný port WPPConnect), WinZapp nyní varuje oknem, místo aby se spustil offline nebo změnil port jen v záznamu.
+- Hlasové zprávy: stiskněte Shift+Enter na přijaté hlasové zprávě nebo zvukovém souboru, nebo zvolte "Přeložit zprávu" v místní nabídce, a přeložíte ji. WinZapp použije přepis již uložený u zprávy; pokud žádný není, přepíše ji vašimi online poskytovateli AI (s obvyklým oknem souhlasu) nebo pomocí Whisperu v tomto počítači a text přeloží nastaveným poskytovatelem překladu. Je-li zapnutý automatický překlad, přeloží se i příchozí hlasové zprávy přepsané automaticky, v rámci věkového limitu automatického překladu.
+- Překlad hlasových zpráv: "Přeložit zprávu" (Shift+Enter nebo místní nabídka) na hlasové zprávě nyní otevře okno "Přeložit zprávu" jen pro čtení s překladem a řádek zprávy nechá beze změny, i když je řeč už v cílovém jazyce (okno to oznámí a ukáže text). Nová položka "Přeložit v řádku zprávy", jen v místní nabídce hlasových zpráv, vloží překlad přímo do řádku podle nastavení "Zobrazení překladu" (je-li to samostatné okno, za originál). Shift+Enter nyní přeloží i hlasovou zprávu. Automatický překlad příchozích hlasových zpráv se nemění.
+- Překlad zpráv: když poskytovatel AI zvolený pro překlad žádost odmítne (klíč, kvóta, fakturace, odstraněný model, server nebo síť), WinZapp zkusí jiného z vašich poskytovatelů AI, který má klíč a pro nějž jste už dali souhlas s textem, v pořadí online AI. Při ručním překladu, pokud žádný takový souhlas nemá, se okno zeptá, zda smí text zprávy jít jinému poskytovateli, a odpověď se pamatuje mimo zamčené chaty; v zamčeném chatu se poskytovatel nikdy nezmění bez této otázky, která se klade pokaždé. Offline model, překladatelská služba a vlastní adresa se nikdy nenahrazují.
+- Souhrn chatu pomocí AI: souhrn nyní sám popíše fotky a videa, která nemají uložený popis (nálepky se vynechávají), místo aby nesl jen značku "[Image]" nebo "[Video]". Popíše se 10 nejnovějších v jednom souhrnu; starší zůstanou značkami a okno výsledku řekne, kolik jich je. Používá poskytovatele, které jste už nastavili pro tento druh médií, ve stejném pořadí a se stejným přechodem na dalšího poskytovatele jako okno AI, a video popisuje jen podle snímků, bez odeslání zvuku. Souhlas z okna AI se žádá jednou pro každý druh (nejdřív fotky, pak videa), pamatuje se stejným způsobem a v zamčeném chatu se žádá pokaždé; odmítnutí souhrn nikdy nezruší: fotky nebo videa zůstanou značkami a okno řekne, kolik jich nebylo popsáno. Okno průběhu říká "Popisuji obrázek nebo video 2 z 10..." a má tlačítko Zrušit, které souhrn zahodí, stejně jako u hlasových zpráv. Popisy se drží v paměti, dokud je WinZapp otevřený, takže druhý souhrn téhož úseku se neptá znovu; do zprávy se nic nezapisuje a ze zamčeného chatu se nic neuchovává.
+- V nastavení zvuku v části přehrávání můžete zvolit, zda se při zahájení nahrávání mikrofonem pozastaví přehrávaná hlasová zpráva. Volba je ve výchozím nastavení zapnutá. V přehrávání pokračujte ručně od místa pozastavení.
+- V informacích o chatu na kartě Média zadejte odesílatele, název souboru nebo web a stiskněte Enter. Klávesou Enter přejdete z výsledku na původní zprávu. Ctrl+Shift+F9 přesune záložku 0 na aktuální zprávu. Ctrl+0 se na ni vrátí z jiného chatu. V kontextové nabídce seznamu chatů můžete zapnout hlášení dostupného stavu jednoho kontaktu až do vypnutí nebo odpojení.
+- Popisy pomocí AI: stisknutím Ctrl+Shift+I u fotky, nálepky nebo videa, které už má popis uložený u zprávy, se tento uložený text zobrazí okamžitě, bez nového požadavku a bez čerpání vašeho limitu. Tlačítko „Spustit znovu (nový požadavek)“ i doplňující otázky zůstávají k dispozici.
+- Tmavý režim (na přání z issue 1063): v Nastavení > Rozhraní > Vzhled vyberte "Podle vzhledu systému", "Světlý režim" nebo "Tmavý režim". Tmavý režim dá oknům, seznamům a textovým polím tmavé pozadí a tmavý záhlaví okna a platí i pro okna otevřená později. "Podle vzhledu systému" sleduje Windows, i když jej změníte při spuštěném WinZappu. Volba začíná na "Světlý režim", jako vždy, a při zapnutém motivu Windows s vysokým kontrastem WinZapp ponechá barvy tohoto motivu.
+- Zavření okna: v Nastavení > Obecné má seznam "Při zavření okna (Alt+F4)" tři volby: nechat běžet na pozadí (výchozí; okno se skryje do oznamovací oblasti a WinZapp dál přijímá zprávy), ukončit program, nebo se pokaždé zeptat. Dotaz otevře jednoduché okno s tlačítky "Skrýt do oznamovací oblasti", "Ukončit WinZapp" a "Zrušit" (Esc nechá okno otevřené). Bez ikony v oznamovací oblasti zavření okna program vždy ukončí (požadavek z issue 1070).
+- Zkratky na tlačítkách: v Nastavení > Rozhraní je nová volba "Odebrat zkratky z popisu tlačítek (může zrychlit navigaci)" ve výchozím stavu nezaškrtnutá. Zaškrtnutá: WinZapp přestane k ovládacím prvkům připojovat vlastní objekty přístupnosti (wx.Accessible); čtečka obrazovky už u tlačítek neohlašuje zkratky jako Ctrl+. a navigace klávesou Tab v panelu konverzace je rychlejší. Platí od příštího spuštění WinZapp (issue 992).
+- Zvuky událostí: nová možnost "Používat staré zvuky WhatsAppu (2016)" v Nastavení > Zvuky událostí. Je-li zaškrtnuta, zprávy příchozí do otevřeného chatu přehrávají tón příchozí zprávy WhatsAppu z roku 2016 (oznámení si ponechávají své zvuky), zahájení nahrávání hlasové zprávy přehraje úvodní zvuk z roku 2016, odeslání zprávy přehraje zvuk zastavení z roku 2016, zrušení hlasové zprávy přehraje chybový zvuk z roku 2016 a nahrávání, které se nepodaří spustit, přehraje týž zvuk. Zaškrtnutí políčka nabídne stažení zvuků z roku 2016 do složky se zvuky a pokud stahování selže, nadále se používají stávající zvuky; v instalaci, která si ponechává pouze původní zvuky WhatsAppu, je možnost nedostupná a důvod je uveden vedle ní.
+- Přenosná verze: nabídka použít účty nainstalovaného WinZappu se nyní zobrazí v jazyce nainstalované kopie, pokud si přenosná verze ještě nevybrala jazyk, místo aby se vždy zobrazovala anglicky.
+- Pole zprávy (požadavek z issue 1083): v Nastavení > Rozhraní > Zprávy je nová volba "Šipky nahoru a dolů v poli zprávy posouvají po řádcích, ne po odstavcích", ve výchozím stavu vypnutá. Vypnutá: šipky se pohybují po odstavcích, jako dosud. Zapnutá: dlouhé řádky se zalamují na šířku pole a šipky se pohybují a čtou řádek po řádku, což usnadňuje kontrolu dlouhých zpráv. Platí od příštího spuštění WinZappu.
+- Náhledy odkazů (požadavek z issue 1161): v Nastavení > Rozhraní > Zprávy nový seznam „Způsob čtení náhledů odkazů:“ určuje, zda se náhled odkazu čte před textem zprávy, nebo za ním, a kolik toho říká: podrobně (název, doména a popis) nebo stručně (jen název a doména). Co náhled nebo text zprávy už říká, se čte jen jednou. Volba zobrazování náhledů odkazů je dál vypíná a samotný odkaz vždy zůstává v textu zprávy. Ve výchozím stavu je náhled před textem, nově i s doménou.
+- Virtuální buffer: v Nastavení > Přístupnost tlačítko "Oznamování chatů ve virtuálním bufferu" určuje, co klávesy "Virtuální buffer: předchozí chat" a "Virtuální buffer: další chat" řeknou o každém chatu. "Jako v seznamu chatů" (výchozí) čte řádek tak, jak ho ukazuje seznam chatů. "Vlastní: jen informace zaškrtnuté níže" čte jen zaškrtnuté položky, v pořadí, které nastavíte: Název chatu, Nepřečtené zprávy, Píše nebo nahrává, Poslední zpráva, Připnuto, Ztlumeno, Archivováno, Zablokováno a Pozice v seznamu. Mezerník položku zaškrtne nebo odškrtne, Alt+Shift+Šipka nahoru a Alt+Shift+Šipka dolů ji přesunou, a "Obnovit výchozí" vrátí Název chatu, Nepřečtené zprávy a Píše nebo nahrává. Název se čte vždy. Navrhli uživatelé WinZappu.
+
+- Souhrn chatu pomocí AI: text odesílaný k souhrnu nyní zahrnuje popis AI už uložený u fotek, nálepek a videí, možnosti anket (a jejich hlasy, pokud jsou známé) a krátký úryvek zprávy, kterou každá odpověď cituje. Pokud něco vyžaduje odpověď, požadavek, datum nebo odkaz, souhrn končí krátkým seznamem těchto položek.
+
+- Text bez odesílání čehokoli: v okně AI u fotky, nálepky nebo videa tlačítko „Přečíst text v tomto počítači“ přečte text z obrázku pomocí vlastního rozpoznávání textu ve Windows, bez internetu, bez klíče a bez okna se souhlasem (vyžaduje jazyk rozpoznávání textu nainstalovaný ve Windows). Při převodu PDF na přístupný text WinZapp nyní nejprve přečte text, který obsahuje samotné PDF v tomto počítači; pouze naskenované PDF bez textu pokračuje k poskytovatelům AI a „Spustit znovu (nový požadavek)“ požádá AI také o popis obrázků.
+
+- Požadavky na AI: když poskytovatel odpoví „příliš mnoho požadavků“ nebo „nedostupné“ a požádá o čekání jen několik sekund, WinZapp tuto chvíli počká a zkusí stejného poskytovatele ještě jednou, než přejde k dalšímu. Zrušení nadále okamžitě vše zastaví.
+
+- Nastavení, Online AI: nové tlačítko „Přehled využití...“ otevře okno, které pro každého poskytovatele uvádí, kolik požadavků vyřídil a kolik selhalo, spolu s důvodem posledního selhání a tlačítkem „Vynulovat počítadla“. Ukládají se pouze počty, nikdy obsah zprávy, požadavku nebo odpovědi.
+
+- Videa: popis online AI nyní sleduje až pět snímků rozmístěných po celém videu, spojených do jednoho obrázku, místo jediného snímku. Model je upozorněn, že snímky jdou po sobě a že nemůže vědět, co se děje mezi nimi, ani neslyší zvuk, který se nadále nikdy neodesílá. Okno se souhlasem uvádí, že se odesílá několik snímků bez zvuku. Nastavení, Online AI, „Zpracovávané typy médií...“: nové políčko „Popisovat videa z více snímků“, ve výchozím stavu zapnuté, lze vypnout pro návrat k jednomu snímku.
+
+- Okno výsledku obrázku, nálepky, videa nebo PDF: nová volba „Rychlá analýza“ a tlačítko „Analyzovat“ spustí tentýž soubor znovu s jiným požadavkem: „Extrahovat pouze text“, „Přečíst účtenku, fakturu nebo potvrzení o platbě“ (částka, příjemce, datum a kód nebo klíč, bez hádání: nejasná hodnota se označí k ověření a vypíše se, co nebylo možné přečíst) nebo „Přečíst tabulku nebo jídelní lístek“. „Použít vlastní pokyn“ zpřístupní pole „Váš pokyn“, kam napíšete, co ze souboru chcete. Odpověď nahradí předchozí a projde stejným souhlasem.
+
+- Nastavení, Online AI, „Zpracovávané typy médií...“: dvě nové možnosti, obě ve výchozím stavu vypnuté, „Zahrnout popisek při popisu médií“ a „Zahrnout citovanou zprávu při popisu médií“. Když jsou zapnuté, tento text napsaný ostatními lidmi v chatu se odešle s požadavkem na popis a informuje o tom samostatný souhlas.
+
+- Pomoc se psaním: kromě čtyř akcí vám „Použít vlastní pokyn“ umožní napsat, co s konceptem udělat (například „shrň v jednom řádku“), a „Navrhnout koncept odpovědi“ požádá AI o odpověď na základě posledních 10 zpráv konverzace a vašeho konceptu. Tím se odešlou tyto zprávy a jména jejich autorů, takže se vyžádá vlastní souhlas, a u uzamčených chatů pokaždé. Návrh nahradí váš koncept jen tehdy, když zvolíte „Nahradit koncept“.
+
+- Video nyní může mít současně uložený popis pomocí AI i místní přepis. Když jsou na řádku zprávy oba, řádek oznámí oba, například „..., popis: ..., přepis: ...“. Smazání přepisu (Alt+Shift+Delete nebo místní nabídka) popis ponechá; opakované smazání odstraní popis. Zpráva smazaná pro všechny ztratí obojí.
+
+- Odpovědi AI: nová možnost v Nastavení, Online AI, „Zpracovávané typy médií...“, „Zobrazovat odpovědi postupně, jak přicházejí“ (ve výchozím stavu vypnuto), vyplňuje okno výsledku popisu, PDF nebo souhrnu chatu po celých řádcích či větách, zatímco AI ještě píše, nejvýše jednou za sekundu, místo čekání na celou odpověď. Zvuk čekání ustane a okno jednou oznámí, že odpověď přichází; po dokončení se stále přečte nahlas jednou celá. Pokud požadavek selže nebo ho zrušíte, částečný text se zahodí a Zrušit i Esc spojení ihned ukončí. Hlasových zpráv a pomoci se psaním se to netýká.
+
+- Místní modely AI: Nastavení, Online AI nyní vedle online poskytovatelů uvádí Ollama a LM Studio. Zadáte adresu serveru (obvyklá je předvyplněná) a zvolíte nainstalovaný model; WinZapp pak popisuje obrázky, nálepky a snímky videí, shrnuje chaty, pomáhá se psaním a spouští režimy rychlé analýzy přímo v tomto počítači, bez klíče API a bez odesílání čehokoli ven. Bez zvoleného modelu se poskytovatel nepoužije a okno na to upozorní. Pokud zadáte adresu, která není v tomto počítači, WinZapp ji bere jako online poskytovatele a nejprve požádá o váš souhlas. Místní modely nezpracovávají hlasové zprávy ani soubory PDF.
+
+- Souhrn chatu: nová volitelná možnost „Shrnout také starší zprávy (více požadavků)“ (Nastavení, Online AI, „Zpracovávané typy médií...“) umožní shrnout dlouhou historii až v 6 částech plus jeden požadavek, který je spojí, místo zahazování starších zpráv. Souhlas uvede, kolik požadavků může být odesláno, okno hlásí „Shrnuji část 2 z 5...“ a při selhání části se nezobrazí neúplný souhrn jako hotový.
+
+- Nastavení, Online AI: nové tlačítko „Poskytovatelé podle úkolu...“ otevře okno, kde může mít každý druh úkolu (hlasové zprávy, fotky, nálepky, videa, PDF, souhrn zpráv a pomoc se psaním) své vlastní poskytovatele ve vlastním pořadí. Zaškrtnutím „Použít pro tento úkol obecné pořadí“ zachováte stávající nastavení; jinak pomocí „Zahrnout nebo vynechat“ a tlačítek přesunu sestavíte pořadí. Úkol s vlastním pořadím používá jen poskytovatele v něm (pokud není žádný připravený, akce se nenabídne) a každý poskytovatel dál žádá o váš souhlas jako dříve.
+
+- Videa: v okně AI u videa nové tlačítko „Porozumět celému videu“ spojí do jednoho textu, co je vidět a co se říká. Použije přepis už uložený u videa, nebo řeč přepíše v tomto počítači (okno průběhu se Zrušit); zvuk nikdy neopustí počítač. Vlastní souhlas, zobrazovaný při každém otevření okna a nikdy neukládaný, upozorní, že snímky z videa i přepsaný text budou odeslány, a uvede poskytovatele. Pokud řeč nelze přepsat, dozvíte se proč a můžete popsat jen obrázky; odpověď pak uvede, že pokrývá jen obrázky. Odesílaný text je omezen na prvních 12 000 znaků. Doplňující otázky a „Spustit znovu (nový požadavek)“ dál fungují; odpověď se nevkládá do řádku zprávy, takže nikdy nenahradí uložený popis ani přepis.
+
+- Profily čtení zpráv: v Nastavení > Uživatelské rozhraní > Zprávy volba „Přizpůsobit způsob čtení jednotlivých zpráv“ určuje pořadí, v jakém odečítač obrazovky zprávu čte. „Výchozí“ je řádek, jak ho znáte. „Nejprve obsah“ přečte zprávu před odesílatelem, časem a stavem. „Stručné“ vynechá odesílatele a čas, když se opakují z předchozí zprávy. Hledání v konverzaci nadále nachází zprávy podle obsahu i podle jména.
+
+- Skok podle typu zprávy: Alt+F5 / Alt+Shift+F5 přejde na další / předchozí dosud nepřehranou hlasovou zprávu, Alt+F6 na fotku, video nebo nálepku, Alt+F7 na dokument, Alt+F8 na anketu a Alt+F9 na odkaz (Alt+Shift přidává předchozí). Odečítač oznámí typ a pozici („Dokument: 2 z 5“) a za poslední či před první zprávou oznámí, že další už není, místo aby začínal znovu. Klávesy lze změnit v Nastavení > Klávesové zkratky.
+
+- Prohledat všechny konverzace: Ctrl+Shift+G nebo „Prohledat všechny konverzace“ v nabídce Soubor prohledá text všech chatů uložených v tomto počítači: zprávy, popisky, názvy souborů, ankety, karty kontaktů, přepisy a popisy AI uložené u hlasových zpráv, fotek a videí a jména odesílatelů a chatů. Výsledky čtou „chat — odesílatel — datum — úryvek“; Enter otevře chat na dané zprávě, Esc běžící hledání zastaví. Šifrovaná historie se čte na pozadí bez zamrznutí okna, vypíše se až 200 výsledků a uzamčené chaty zůstávají mimo výsledky, dokud je trezor zavřený.
+
+- Slabozrací: Nastavení > Rozhraní > Velikost písma zvětší text seznamů, polí zpráv a oken (110 % až 200 %) a Ctrl+= (nebo Ctrl++), Ctrl+- a Ctrl+Shift+Z ho zvětší, zmenší a vrátí na výchozí hodnotu s oznámením nové velikosti. Ve výchozím stavu je volba vypnutá, dokud velikost nezvolíte. WinZapp nenastavuje vlastní barvy, takže motiv vysokého kontrastu Windows platí dál.
+
+- Koncepty: to, co jste napsali a neodeslali, nyní přečká zavření WinZappu, jeho restart i automatické aktualizace. Ukládá se v tomto počítači pouze šifrovaně, nikdy jako prostý text, a po novém otevření konverzace se vrátí včetně zmínek; koncept uzamčené konverzace se vrátí až po otevření trezoru. Odeslání nebo smazání textu, odstranění konverzace nebo odhlášení koncept smaže. V Nastavení > Rozhraní > Chaty jej vypnete políčkem „Ponechat neodeslaný text jako šifrované koncepty po restartu WinZappu“ (ve výchozím stavu zapnuto).
+
+- Místní přepis dlouhých nahrávek (přes 2 minuty): okno výsledku nyní obsahuje také seznam okamžiků, kde každý řádek začíná časem, například „[01:05] ...“. „Poslechnout odsud“ (nebo Enter) posune hlasovou zprávu na danou sekundu, pokud právě hraje, a „Kopírovat s časy“ zkopíruje řádky; text výše a tlačítka Kopírovat a Uložit zůstávají bez časů. Přepis znovu otevřený ze zprávy obsahuje jen text bez tohoto seznamu.
+
+- Slovník místního přepisu: v Nastavení, Místní přepis, Pokročilé možnosti pole „Slovník“ přijímá jména, zkratky a pojmy (jeden na řádek), které má Whisper očekávat, aby je zapsal správně. Seznam zůstává v tomto počítači, nikdy se nezapisuje do protokolu a nikdy nejde na internet; whisper.cpp používá pojmy pouze bez diakritiky. Již uložený přepis se při změně seznamu znovu nespouští.
+
+- Diktování do pole zprávy: Ctrl+Shift+J začne poslouchat mikrofon a stejná klávesa diktování zastaví. Řeč se přepíše v tomto počítači pomocí místního modelu Whisper, který už máte nastavený, text se vloží na pozici kurzoru ve zprávě (případně nahradí výběr) a přečte se nahlas. Zpráva se sama nikdy neodešle, zvuk se nikam neukládá ani neodesílá, a pokud není připraven žádný model, WinZapp řekne proč, místo aby ho stahoval. Během nahrávání hlasové zprávy nebo hovoru je diktování srozumitelnou větou odmítnuto. Klávesu lze změnit v Nastavení > Klávesové zkratky.
+
+- Živé titulky při hovorech: během hovoru „Živé titulky“ (Ctrl+Shift+X nebo tlačítko v okně hovoru) otevřou okno, aniž by vzaly fokus ovládacím prvkům hovoru, které vypisuje v celých větách, co říká druhá osoba, přepsané v tomto počítači místním modelem Whisper; opakovaným stisknutím příkazu do okna přejdete. „Kopírovat“ a „Uložit...“ jednají jen při stisknutí, nic se neukládá samo a „Číst titulky nahlas“ je ve výchozím stavu vypnuté. Živé titulky jsou odmítnuty, dokud model používá přepis zprávy nebo diktování, a samy se vypnou, pokud začne trpět zvuk hovoru.
+
+- Hovory, neurální potlačení šumu: nové políčko v nastavení hovoru, „Během hovoru zapnout neurální potlačení šumu mikrofonu“, čistí mikrofon stejným neurálním modelem jako hlasové zprávy, až po potlačení ozvěny. Je nezávislé na dosavadním políčku pro potlačení šumu, které nevyžaduje stažení; když jsou zapnutá obě, pracuje to neurální. Vyžaduje model pro potlačení šumu: pokud není stažený, zaškrtnutí políčka nabídne jeho stažení rovnou na místě. Běží jen na procesoru a přidává vašemu hlasu zpoždění asi 60 ms. Pokud model chybí nebo ho počítač nestíhá, hovor použije běžné potlačení šumu.
+
+- Režim nepřítomnosti: jeho dvě volby, „Považovat mě za nepřítomného po určité době bez používání WinZapp“ a počet minut bez používání WinZapp, jsou nyní přímo v Nastavení > Obecné, už ne v okně Oznámení.
+
+- V režimu nepřítomnosti označuje WinZapp nové zprávy v otevřeném chatu jako přečtené až do uplynutí nastavené doby nečinnosti, i když používáte jinou aplikaci.
+
+- Stažená aktualizace čeká: pokud ve zvoleném kanálu vyjde novější verze, zatímco je WinZapp otevřený, již stažená aktualizace, která čeká na ukončení (Nastavení > Obecné, instalace při ukončení) nebo kterou jste odložili, se jí nahradí, bez ptaní a bez instalace. WinZapp novou verzi stáhne a zkontroluje a teprve pak balíček vymění; pokud stažení nebo kontrola selže, poslední ověřený balíček dál čeká. Kanál a kontroly integrity se nemění.
+
+- Nastavení > Obecné, "Když se aktualizace WinZappu dokončí stahování na pozadí": "Zeptat se, zda ji nainstalovat hned" otevře otázku na instalaci hned po dokončení stahování; "Jen mi oznámit, že je připravená, a nainstaluji ji z nabídky Nápověda" jen oznámí, a nainstalujete, kdy chcete, v Nápověda > Nainstalovat staženou aktualizaci. Žádná z voleb nevyžaduje zapnout instalaci při ukončení.
+
+- Kontextová nabídka s označenými zprávami: hromadné akce (přeposlat vybrané, smazat vybrané a další) jsou nyní hned na začátku nabídky místo podnabídky „Hromadné akce“. Akce zprávy s fokusem se přesunuly do podnabídky „Použít akci na zprávu s fokusem“ na konci nabídky. Dříve položka „Přeposlat“ v nabídce přeposlala jen zprávu s fokusem, i když byly označené další. Bez označených zpráv zůstává nabídka stejná.
+
+- Samolepky se zvukem v seznamech: samolepka se zvukem se nyní v seznamu zpráv, v seznamu konverzací a v oznámeních ukazuje jako „samolepka se zvukem“ místo jen „samolepka“, s oběma enginy.
+
+- Zvuk samolepky: Enter nebo mezerník na samolepce se zvukem přehraje její zvuk jako hlasovou zprávu, se stejným ovládáním pauzy a rychlosti.
+
+- V Nastavení > Obecné nová volba "Zůstat online, i když je WinZapp zavřený (označovat zprávy ve všech chatech jako přečtené, když používám počítač)" udržuje účet online, dokud používáte počítač, i když je okno WinZappu na pozadí, minimalizované nebo skryté v oznamovací oblasti. Ve výchozím stavu je vypnutá. Když počítač nepoužíváte po dobu nastavenou ve volbě nepřítomnosti, účet přejde do offline, pokud neprobíhá hovor, nahrávání nebo přehrávání zvuku. Pokud zvolíte možnost zůstat online, každá nová zpráva označí celý chat jako přečtený včetně starších zpráv, i když jste ho nikdy neotevřeli. Použitím klávesnice nebo myši v libovolné aplikaci spustíte odpočet znovu. Po uplynutí doby nečinnosti se automatické označování zastaví.
+
+- V Nastavení > Úložiště je nová volba "Ponechat mizející zprávy ve skupinách (jinak se po vypršení smažou i s mediálními soubory)" ve výchozím stavu vypnutá. Dokud je vypnutá, WinZapp automaticky maže mizející zprávy ve skupinách a jejich mediální soubory, jakmile uplyne čas nastavený ve skupině, u obou motorů (WPPConnect i Neonize). Zprávy s hvězdičkou a zprávy z doby před zapnutím časovače zůstanou. Smaže se jen kopie v tomto počítači; z WhatsAppu se nesmaže nic. Zaškrtněte volbu, pokud chcete vše ponechat jako dřív.
+
+- V informacích o chatu a skupině má karta Média novou volbu „Řadit podle“: nejstarší první, nejnovější první, největší první, nejmenší první nebo podle názvu. Fotky, videa a zvuky přijaté od teď zobrazují také velikost souboru.
+
+- V kontextové nabídce zprávy je nyní „Odpovědět“ první položkou, ještě před „Přejít na citovanou zprávu“.
+
+- Mazání zpráv: v okně mazání zprávy stiskněte Enter na „Smazat pro mě“ nebo „Smazat pro všechny“ a zpráva se smaže hned, bez přecházení klávesou Tab na tlačítko Smazat. V Nastavení > Rozhraní > Potvrzení je nová volba „Před smazáním zpráv žádat o potvrzení“ ve výchozím stavu zapnutá; po vypnutí se zpráva, kterou lze smazat jen pro vás, smaže hned, bez okna, a média se řídí výchozí volbou „Smazat média i z telefonu“ v Nastavení.
+
+- Údaje o konverzaci, karta Média: stiskněte v konverzaci Alt+Shift+X (nebo zvolte "Otevřít kartu Média" v kontextové nabídce konverzace) a okno s údaji o konverzaci se otevře rovnou na kartě Média. Karta nyní hlásí "Načítání médií...", dokud se čte historie, a oznámí, když kategorie nic neobsahuje, například "Žádná stažená média". Zkratka je uvedena v klávesových zkratkách.
+- Kopírování zpráv: v Nastavení > Rozhraní nové tlačítko "Formát kopírování..." otevře výběr polí každého zkopírovaného řádku (Datum a čas, Odesílatel, Zpráva) a jejich pořadí; Alt+Shift+Šipka nahoru a Alt+Shift+Šipka dolů přesunou pole s fokusem. Je-li zaškrtnuto "Před kopírováním zpráv se zeptat na formát kopírování", toto okno se otevře před každým kopírováním vybraných zpráv a zapamatuje si poslední výběr; volba je ve výchozím stavu nezaškrtnutá, takže se použije uložený formát. Datum a čas ve zkopírovaných zprávách se řídí regionálním formátem Windows (issue 1047).
+
+- Titulek okna (požadavek z issue 919): v Nastavení > Oznámení si vyberete, zda počet nepřečtených stojí za názvem ("WinZapp (1)", jako dosud) nebo před ním ("1) WinZapp"), a zda titulek počítá chaty s nepřečtenými zprávami (jako dosud), nebo nepřečtené zprávy. Změna se projeví hned.
+- Naplánované zprávy (požadavek z issue 1063): v nabídce příloh chatu zvolte "Naplánovat zprávu", napište text a vyberte datum a čas odeslání, od 10 minut do 14 dní od teď, pomocí plánování samotného WhatsAppu (zpráva se odešle včas, i když je WinZapp zavřený, a dorazí jako každá jiná zpráva). Text, který už je v poli zprávy, se nabídne jako zpráva. "Naplánované zprávy" ve stejné nabídce vypíšou, co v daném chatu čeká, s datem, časem a textem, a umožní zrušit plán jedné z nich. Chat pojme nejvýše 30 naplánovaných zpráv a v kanálech plánovat nelze. "Upravit" ve stejném seznamu jednu změní: WhatsApp neumí upravit naplánovanou zprávu, proto WinZapp zruší plán staré a naplánuje nový text. Funguje s oběma enginy; u Neonize seznam ukazuje zprávy naplánované z WinZappu. V okně "Naplánovat zprávu" tlačítko "Odeslat do dalších chatů..." umožňuje vybrat až 5 chatů (stejný limit jako při přeposílání), které dostanou stejnou zprávu ve stejnou dobu; WinZapp řekne, v kolika chatech byla naplánována a kde selhala. "Naplánované zprávy" dál vypisují zprávy každého chatu zvlášť.
+- Naplánované fotky a videa: v okně "Naplánovat zprávu" "Připojit fotku nebo video..." vybere fotku nebo video (JPG, PNG, WebP, MP4, MOV a podobné, do 30 MB), které se naplánuje místo textu; textové pole se pak stane nepovinným popiskem a "Odebrat soubor" vybraný soubor odebere. WhatsApp plánuje jen fotky a videa, ne zvuk, dokumenty ani nálepky. Seznam říká "Fotka" nebo "Video" před popiskem a naplánovanou fotku nebo video nelze upravit: zrušte jeho plán a naplánujte jiné. Funguje s oběma motory i při odesílání do více chatů.
+- Vlastní štítek u zpráv (požadavek z issue 1125): v kontextové nabídce zprávy otevře „Přidat štítek…“ (nebo „Upravit štítek…“) okno, do kterého napíšete libovolný text o délce až 200 znaků, který zprávu označí, například „důležitá fotka“ u mediální zprávy bez popisku, jejíž soubor se už neuchovává. Štítek zůstává jen v tomto počítači, uvnitř samotné zprávy, a po synchronizaci se zachová. Řádek zprávy nyní končí „Štítek: ...“ a vyhledávání v konverzaci (Ctrl+Shift+F) štítek také najde. „Odebrat štítek“ (nebo prázdný text) štítek smaže.
+
+- Virtuální buffer (issue 1037): zaškrtněte "Zapnout virtuální buffer (globální klávesy pro čtení chatů a zpráv z libovolného programu)" v Nastavení > Přístupnost a v Nastavení > Rozhraní > Klávesové zkratky, ve skupině "Celý systém", mu vyberte klávesy; žádná na začátku není přiřazena. Z libovolného programu procházejí položky bufferu Zprávy a mění pořadí bufferů. Při přepnutí bufferu WinZapp řekne jeho název a počet položek a pak aktuální položku; na koncích řekne "Začátek" a "Konec" a posun nahoru z první zprávy načte starší. Další dvě klávesy, „Virtuální buffer: předchozí chat“ a „Virtuální buffer: další chat“, také na začátku nemají přiřazenou klávesu. Procházejí seznam chatů a řeknou každý chat tak, jak ho seznam ukazuje, i s počtem nepřečtených; na koncích řeknou „Začátek“ a „Konec“, bez návratu na druhý konec. Je-li WinZapp v popředí, otevřou chat hned, jako když ho vyberete v seznamu (platí volba zaměření při otevření chatu a chat se označí jako přečtený, i když už je otevřený). Na pozadí chat jen vyberou: otevře se a označí jako přečtený první klávesou, která jedná s jeho zprávami (pohyb, odeslání, odpověď, nahrávání nebo otevření odkazu); do té doby zprávy, které do něj přijdou, zní a čtou se jako zprávy otevřeného chatu a chat, který zůstal otevřený v pozadí, se počítá jako jiný chat. Návrat do WinZappu otevře vybraný chat stejným způsobem, i když už je otevřený; to počká, dokud je v popředí dialog; nahrávání nebo vyzvánějící hovor v popředí to zruší, a klepnutí na oznámení má přednost.
+
+- Virtuální buffer, psaní a hlasové zprávy (issue 1037): dalších sedm kláves v Nastavení > Rozhraní > Klávesové zkratky, ve skupině "Celý systém", na začátku bez přiřazení, pracuje z libovolného programu s chatem bufferu Zprávy. Klávesy pro odeslání a odpověď otevřou malé okno s jediným polem a odpověď cituje zprávu pod kurzorem bufferu Zprávy: Enter odešle, Escape zavře a v obou případech se vrátíte do programu, ve kterém jste byli. Doručená zpráva přehraje obvyklý zvuk; ta, která selže, řekne "Zpráva nebyla odeslána". Hlasové klávesy spustí nahrávání, pozastaví nebo obnoví ho, přehrají nahrávku, zahodí ji a odešlou; každá řekne, co udělala ("Nahrávám", "Pozastaveno", "Zahozeno"), a odeslání přehraje zvuk hlasové zprávy. Když se nenahrává, klávesa přehrávání přehraje nebo pozastaví hlasovou zprávu pod kurzorem bufferu Zprávy a její hlášení o stahování, například "stahování...", zazní v jakémkoli programu; na jakékoli jiné zprávě řekne "Není to hlasová zpráva". Když je zapnutá "Kontrola pravopisu v poli zprávy", pole kontroluje pravopis stejně jako pole zprávy: chybně napsané slovo přehraje zvuk "Pravopisná chyba" a místní nabídka (klávesa Aplikace nebo Shift+F10) na něm má podnabídku "Pravopis" s návrhy.
+
+- Virtuální buffer, odkazy a příchozí zprávy (issue 1037): další dvě klávesy v Nastavení > Rozhraní > Klávesové zkratky, ve skupině "Celý systém", na začátku bez přiřazení. "Otevřít odkaz z aktuální zprávy" otevře odkaz zprávy pod kurzorem bufferu Zprávy stejně jako kliknutí v chatu: pozvánku do skupiny nebo odkaz na hovor ve WinZappu, jakýkoli jiný v prohlížeči. Má-li zpráva více odkazů, otevře se malý seznam, kde Enter otevře vybraný a Escape vás vrátí do programu, ve kterém jste byli; nemá-li žádný, WinZapp řekne "V této zprávě nejsou žádné odkazy". Když je virtuální buffer zapnutý a WinZapp běží na pozadí, příchozí zprávy se místo oznámení Windows čtou se stejnými zvuky jako při okně v popředí; zaškrtněte "Zobrazovat oznámení Windows, když je virtuální buffer zapnutý" v Nastavení > Přístupnost, chcete-li dostávat i oznámení. "Změnit, které příchozí zprávy se čtou" přepíná mezi "Všechny zprávy", "Zmínky, odpovědi a soukromé chaty" a "Ztlumeno". Chaty ztlumené ve WhatsAppu zůstávají tiché a odpovědi na vaše vlastní klávesy se čtou vždy. Když je ve Windows zapnuté "Nerušit", příchozí zprávy se také nečtou a platí pro ně "Obsah oznámení na pozadí" v Nastavení > Obecné > Oznámení: při volbě "Zvuk a název chatu nebo skupiny" se přečte jen "Nová zpráva od: Ana" bez textu a při volbě "Jen zvuk" se nepřečte nic.
+
+- Virtuální buffer s více účty (issue 1037): když mají dva nebo více otevřených účtů zapnutý virtuální buffer, druhý buffer, Účty, je vypíše; je první a klávesy pro přesun bufferu mění jeho pořadí jako u ostatních. Globální klávesy má vždy jen jeden účet. Přesuňte kurzor bufferu Účty na jiný účet a přejděte na Zprávy nebo stiskněte „Virtuální buffer: předchozí chat“ či „Virtuální buffer: další chat“: všechny klávesy přejdou na tento účet, který řekne svůj název a pak buffer, takže k přepnutí účtu není potřeba samostatná klávesa. Pokud je tento účet nemůže převzít (nemá přiřazenou žádnou klávesu nebo byl zavřen), WinZapp řekne "Nelze přepnout na" a jeho název a klávesy zůstanou, kde byly. Když se účet, který klávesy drží, zavře nebo virtuální buffer vypne, převezme je jiný účet, který ho má zapnutý. Klávesy se řídí zaškrtávacím políčkem "Používat stejné zkratky ve všech účtech" v Nastavení: když je zaškrtnuté (výchozí), všechny účty používají stejné klávesy; když ne, každý účet si ponechá své vlastní.
+
+- Hledání v chatu (požadavek v issue 1147): hledání uvnitř chatu (Ctrl+Shift+F) nyní najde všechny odpovídající zprávy uložené v tomto počítači, i starší, které ještě nejsou načtené v seznamu. Když přejdete na starý výsledek, WinZapp ho přidá do seznamu a čtečka obrazovky oznámí jeho pozici mezi všemi výsledky.
+- Pořadí čtení seznamu zpráv: Otevře okno, ve kterém seřadíte pět částí řádku zprávy (zpráva, jméno, odpověď na zprávu, čas, stav) do pořadí, v jakém je chcete slyšet, tlačítky Posunout nahoru a Posunout dolů nebo Alt+šipka nahoru a Alt+šipka dolů. Dokud to nezměníte, pořadí zůstává jako dosud. Mění se jen seznam zpráv; hlasová oznámení nových zpráv a vyskakovací oznámení se nemění.
+- Spuštění v oznamovací oblasti (požadavek z issue 1157): volba "Spouštět s oknem skrytým v oznamovací oblasti" je ve výchozím stavu vypnutá; po zapnutí se WinZapp při každém spuštění (při přihlášení do Windows, ručním spuštění i po aktualizaci) spustí s oknem skrytým v oznamovací oblasti, nepřebírá fokus a zvuk spuštění se přesto přehraje. Bez ikony v oznamovací oblasti nebo u dosud nespárovaného účtu se okno otevře normálně.
+- Stavový řádek (požadavek z issue 1162): stavový řádek ve spodní části hlavního okna zobrazuje, jedno pole na položku, stav připojení, synchronizaci a čas poslední, aktivní účet, počet chatů, nepřečtené zprávy a chaty, zprávy čekající na odeslání, zprávy, které se nepodařilo odeslat, aktivní odesílání a stahování se skutečným průběhem a aktuální operaci na pozadí. S otevřeným chatem zobrazuje také načtené, nepřečtené a vybrané zprávy, účastníky skupiny, výsledky hledání, dobu nahrávání hlasové zprávy a uplynulou i celkovou dobu přehrávání. Čtečky obrazovky ho čtou na požádání (NVDA+End) bez přesunu fokusu a změna nikdy nemluví. V Nastavení > Rozhraní > "Stavový řádek..." řádek zapnete nebo vypnete, zobrazíte či skryjete každou položku, změníte pořadí pomocí Alt+Shift+šipka nahoru a Alt+Shift+šipka dolů a obnovíte výchozí nastavení. WinZapp zobrazuje jen to, co ví: položka, která nemá co říct, se vynechá, nikdy se neodhaduje.
+- Okna AI (požadavek z issue 1202): okno obrázku, nálepky, videa, hlasové zprávy, PDF nebo souhrnu chatu se nyní otevře, aniž by se cokoli odeslalo. U obrázků, nálepek, videí a PDF seznam ukazuje, co lze udělat, nejdřív bezplatné možnosti: „Přečíst text v tomto počítači“, pak „Popsat“, „Extrahovat pouze text“, „Přečíst účtenku, fakturu nebo potvrzení o platbě“, „Přečíst tabulku nebo jídelní lístek“ a „Použít vlastní pokyn“. Nic neopustí tento počítač, dokud jednu nevyberete a nestisknete tlačítko, a okno souhlasu se stále zobrazí těsně před požadavkem. Hlasová zpráva nebo souhrn má jediné tlačítko pro svou akci. PDF bez textu čitelného v tomto počítači (naskenované) se nyní po místním čtení zastaví a řekne to; „Převést na přístupný text“ je to, co ho odešle poskytovatelům, už to není automatický krok, a „Extrahovat pouze text“ u PDF nejdřív zkusí text samotného PDF. Popis již uložený se zprávou se stále zobrazí hned. Při vypnuté AI PDF stále nabízí „Přečíst text v tomto počítači“.
+- Uložit jako: zkratka všech tlačítek „Uložit jako“ (média zprávy, prohlížeč stavů, prohlížeč médií, tlačítko „Uložit kontakt“ na kartě kontaktu a kontextové nabídky) je nyní Ctrl+S, které se stiskne snáze než Ctrl+Shift+S. Ctrl+Shift+S nadále funguje pro ty, kdo jsou na něj zvyklí, a klávesy můžete dál měnit v nastavení klávesových zkratek. Pokud jste si už zvolili vlastní klávesu, zůstává.
+- Zprávy s hvězdičkou (Alt+0 a karta zpráv s hvězdičkou v datech chatu nebo skupiny): každá zpráva má nyní tlačítka „Přehrát zvuk nebo otevřít soubor“, „Otevřít ve výchozí aplikaci“ a „Uložit jako...“ a kontextovou nabídku samotného seznamu zpráv (smazat, kopírovat, přeposlat, reagovat, odpovědět a další). Enter dál otevírá chat u zprávy, takže Ctrl+Enter přehraje zvuk nebo otevře soubor; Ctrl+S uloží, Ctrl+C zkopíruje a Delete odebere hvězdičku. U zprávy z chatu, který není otevřený, akce vyžadující chat (odpovědět, přeposlat, reagovat, smazat) otevřou chat u zprávy a provedou se tam.
+
+OPRAVY
+
+- Stavy: zobrazení stavu kontaktu ve WinZapp jej nyní označí jako zhlédnutý i v telefonu a v seznamu těch, kdo jej viděli; dříve telefon dál ukazoval stav jako nezhlédnutý, protože si to WinZapp pamatoval jen lokálně. Oznámení o zhlédnutí se odešle jednou, při prvním otevření stavu.
+- Virtuální vyrovnávací paměť: rychlý editor (klávesy Odeslat zprávu a Odpovědět) nyní ve skupinách nabízí @zmínky, stejně jako pole zprávy. Po napsání @ se zobrazí seznam účastníků a @všichni, šipka dolů přejde do seznamu, Enter vloží vybranou položku a zpráva odejde se skutečnými zmínkami WhatsAppu (issue 1130).
+- Zvuky událostí: když je zapnutý virtuální buffer, Nastavení > Zvuky událostí aktualizuje popisky zvukových událostí příchozích zpráv a voleb zvuku v popředí, aby bylo jasné, že virtuální buffer používá zvuky otevřeného chatu a ostatních chatů, pokud tam nejsou změněny (issue 1128).
+- Klávesové zkratky: po zavření upozornění na konflikt při změně zkratky už fokus nezůstane v zakázaném okně Nastavení (čtečky obrazovky hlásily „nedostupné"). Upozornění nyní patří oknu klávesových zkratek a fokus se do něj vrací (issue 1100).
+- Aktualizace: i s menším počtem požadavků mnoho lidí stále vidělo „GitHub rate limit exceeded“ při hledání aktualizací, protože limit API GitHubu platí na internetovou adresu a sdílí ho všichni v téže síti. WinZapp nyní čte verze z běžných stránek github.com, které takový limit nemají (API se použije jen při jejich selhání), a aktualizace se opět nabízejí.
+- Potlačení šumu ve hlasových zprávách: zaškrtnutí potlačení šumu mikrofonu v Nastavení > Zvuk nyní nabídne stažení neurálního modelu, pokud chybí. Dříve to nenabízelo nic a každá hlasová zpráva tiše použila základní potlačení. Otázka říká, co se děje mezitím; "Ne" nechá volbu zapnutou.
+- Aktualizace: WinZapp při každé kontrole žádal GitHub o 100 nejnovějších verzí, čímž vyčerpával limit požadavků GitHubu (chyba 403 „rate limit exceeded“) a aktualizace se přestaly nabízet. Nyní žádá jen o 10 nejnovějších, a to jen když používáte verze alfa; ve stabilním kanálu odešle jediný požadavek. Pokud se limit přesto překročí, WinZapp počká, až ho GitHub uvolní, místo aby to hned zkoušel znovu.
+- Neonize: po novém spárování účtu teď WinZapp při otevření konverzace s mezerou mezi starými a novými zprávami požádá telefon o chybějící úsek, aniž byste museli stisknout Home na začátku konverzace.
+- Přijaté kontakty: tlačítko „Chatovat“ (a Enter nebo „Chatovat“ v místní nabídce) nic nedělalo, když jste s kontaktem ještě neměli konverzaci nebo když byla jeho konverzace uložena pod jiným tvarem čísla. WinZapp teď otevře existující konverzaci nebo s kontaktem založí novou.
+
+- Spuštění WinZapp: na pomalém disku se WinZapp mohl při spuštění zastavit s chybou „Database call timed out after 20s“, když ukládal seznam kontaktů, a při dalším pokusu se normálně otevřel. Uložení velkého počtu kontaktů nyní čeká stejně dlouho jako ostatní hromadná ukládání a kontakt, který se při spuštění nepodaří uložit, už WinZapp neznemožní otevřít.
+
+- Nastavení, online AI, „Poskytovatelé pro jednotlivé úkoly...“: změna úkolu šipkami v rozbalovacím seznamu nebo vynulování počítadel v okně využití a selhání AI zobrazila chybu místo přečtení shrnutí; WinZapp ho opět oznámí. Stejná chyba byla opravena i v oznámení, že se návod k použití nepodařilo otevřít.
+
+- Živý překlad hovorů (experimentální): v hovorech jeden na jednoho tlumočení po krátké pauze mezi přeloženými úseky už znovu nezačíná počáteční čekání a tlumočení, které druhá strana slyší, skončí dříve, než se vrátí váš mikrofon, aniž by se přestala posílat vaše řeč překladači.
+
+- Oznámení: když dvě zprávy přijdou během několika sekund po sobě, novější teď okamžitě nahradí banner té předchozí, místo aby čekala, až předchozí zmizí. Po návratu do okna WinZapp s již otevřenou konverzací se oznámení této konverzace také odstraní z Centra oznámení Windows, aniž by se cokoli označilo jako přečtené.
+
+- Kopie nainstalovaných účtů v přenosné verzi: otázka při prvním spuštění nyní upozorňuje, že obě kopie mají oddělené historie zpráv. Nový příkaz Soubor > Sloučit zprávy z jiné kopie... přidá do této kopie při příštím spuštění účtu zprávy, které má jen druhá kopie, včetně stažených souborů. Přenosná verze zkopírovaná z nainstalované také sama nabídne sloučení, když nainstalovaná má zprávy, které jí chybí. Nejprve zavřete druhý WinZapp; nic se v něm nezmění.
+
+- Hovory, nastavení hovoru: opětovný výběr výchozího (nebo uloženého) mikrofonu či reproduktoru v nastavení uvnitř hovoru nyní platí i po rychlé změně (Ctrl+Alt+Shift+H/G) ve stejném hovoru: pole ukazují používané zařízení, zatímco hovor dříve zůstával na starém zařízení. Při výběru "Výchozí" WinZapp znovu načte seznam zařízení Windows, takže se použije mikrofon, který se stal výchozím po spuštění WinZapp.
+
+- Neonize, přeposlání: textová zpráva, kterou WinZapp zobrazuje, ale motor Neonize ji nikdy neuložil (například přišla, když byl účet na druhém motoru), se nyní také přepošle. Dříve mohlo přeposlání více vybraných zpráv doručit jen některé, protože zprávy, které motor neměl, byly odmítnuty.
+
+- Souhlas u pomoci s psaním a u překladu zpráv: potvrzovací tlačítko nyní říká "Odeslat text", ne "Odeslat médium", protože se odesílá jen text.
+
+- Pomoc s psaním: po odpovědi stav říká "Odpověděl: Ollama." s názvem poskytovatele, například "Ollama", ne s jeho vnitřním identifikátorem ("local_ollama").
+
+- Okno "Zprávy s hvězdičkou" (Alt+0) a karta zpráv s hvězdičkou v datech chatu: po "Odebrat hvězdičku" řádek s počtem sleduje odebrání a po poslední řekne, že žádná není, místo aby si ponechal starý počet.
+
+- Seznam chatů: náhled videa s neznámou délkou (například odeslaného z WinZapp) už neříká "0:00"; ukáže délku, je-li známa, a jinak jen "video", jak to už dělal seznam zpráv.
+
+- Poskytovatelé AI: když poskytovatel odmítne žádost obecnou chybou (400, 404 nebo 422), WinZapp přečte důvod (neplatný klíč, model, který už neexistuje, nebo zpožděná platba, jako u Groq) a řekne, co opravit, místo stejného "žádost odmítnuta" pro všechno; seznam modelů se nikdy nebere jako "zvolený model zmizel". V těchto případech žádost přejde k dalšímu poskytovateli a využití AI ukáže důvod u každého poskytovatele. Nic z odpovědi poskytovatele se neukládá ani nezobrazuje.
+
+- Pomoc s psaním: otevření přímo z akce "Přeložit" už žádost neodešle hned (ani nespotřebuje kvótu): okno počká, až zvolíte jazyk a použijete "Spustit vybranou akci".
+
+- Okna AI pro média: když žádost nemůže vyřídit žádný poskytovatel AI, zpráva nyní říká proč: žádný poskytovatel není zapnutý s uloženým klíčem (zapněte jednoho a zadejte klíč), nebo žádný z připravených nerozumí fotografiím a videím, zvuku ani souborům PDF (zapněte jiného, který rozumí), místo jedné věty pro všechno.
+
+- Shrnutí zpráv pomocí AI: když se shrnutí neotevře, oznámení nyní říká proč: funkce AI jsou vypnuté, nebo žádný poskytovatel s uloženým klíčem nepřijímá text, místo jedné věty, která zmiňovala i to, že nejsou žádné zprávy.
+
+- Konverzace: otevření kontextové nabídky (zpráva, konverzace, odkaz, příloha) pokaždé zanechalo v okně drobný zbytek a po hodinách se tím navigace klávesou Tab v panelu konverzace stávala pro odečítač obrazovky stále pomalejší. Nabídky už nic nezanechávají.
+
+- Hovory s enginem Neonize: když server hovoru odpovídá, ale nepředává zvuk druhé osoby, hovor zůstával na obou stranách němý a otevřený, jako by byl spojený. WinZapp nyní po 6 sekundách bez přijatého zvuku zkusí další server hovoru a pokud žádný zvuk nepředá, hovor ukončí místo toho, aby ho nechal němý.
+
+- Skupinové hovory s enginem Neonize: skupinový hovor, který přišel bez určené skupiny, například takový, který zvonil, když byl WinZapp zavřený, a byl doručen až později, se zapsal jako zmeškaný hovor do soukromého chatu volajícího a vypadal jako soukromý hovor. Pokud WinZapp neví, z jaké skupiny hovor byl, už ho do chatu volajícího nezapisuje.
+
+- Instalace nebo přeinstalace WPPConnect už nekončí chybou „žádný použitelný katalog WhatsAppu“, když seznam verzí WhatsApp Web zveřejněný spolu s ním ukazuje na verzi, která ještě nemá svou stránku; WinZapp použije nejnovější verzi, která v balíčku opravdu byla.
+
+- Zvuk: pokud Windows při spuštění WinZappu nenabídne žádné platné přehrávací zařízení, například po přehození zvukových kabelů nebo portů, WinZapp se už nezavře s „kritickou chybou při spuštění“: vyzkouší ostatní zařízení a pokud žádné nefunguje, spustí se bez zvuku a oznámí to čtečkou obrazovky; připojte zařízení a restartujte WinZapp, nebo ho vyberte v Nastavení > Zvuk.
+
+- Nálepky se zvukem: nálepka se zvukem odeslaná v konverzaci nebo skupině s enginem Neonize se nezobrazila ve WinZappu, jen v telefonu. Nyní dorazí do WinZappu.
+
+- Kopie nainstalovaných účtů v přenosné verzi: zkopírovaný účet je stejné propojené zařízení jako kopie, ze které pochází, a otevření obou najednou způsobilo, že WhatsApp zrušil jedno z připojení a zprávy přijaté v té době se ztratily. Kopie se nyní neotevře, dokud je otevřený druhý WinZapp, a řekne vám, abyste jej nejdřív zavřeli. Kopie se také už nespouští s Windows a nemění položku automatického spuštění kopie, ze které pochází.
+
+- Meta AI: pokud byly podmínky už přijaty v telefonu, ale WhatsApp stále nepotvrzuje přijetí zaznamenané WinZappem, zpráva se nyní přesto odešle, místo aby se WinZapp zastavil s hláškou „nepodařilo se zaznamenat přijetí podmínek“. Pokud ji WhatsApp skutečně odmítne, nadále se zobrazí upozornění, že podmínky pravděpodobně nebyly přijaty. Otázka se v téže relaci neopakuje.
+
+- Informace o konverzaci, Média: ve skupinách s mnoha zprávami karta zobrazovala jen nejstarší média a vynechávala nedávná (například včera přijatý dokument). Nyní načítá celou historii konverzace.
+- Seznam chatů: dávno vytvořená skupina (jejíž adresa obsahuje pomlčku) se už nezaměňuje za kopii chatu „Zprávy sobě“ a nesloučí se s ním. Dříve mohl jediný podivný záznam přesunout tisíce zpráv této skupiny do vašeho vlastního chatu.
+- Neonize, diagnostika: když WhatsApp opakovaně za sebou selže při dešifrování zpráv účtu (chyby MAC, relace nebo klíče), WinZapp to jednou oznámí, nejvýše každých šest hodin, a doporučí exportovat protokoly v Nastavení, Pokročilé, a poslat je vývojáři. Oznámení pouze informuje; žádná relace ani klíč se nemaže.
+- Aktualizace: Nápověda > "Zkontrolovat aktualizace" nyní vždy hledá nejnovější verzi, i když už je stažená aktualizace a čeká na instalaci. Pokud existuje novější, WinZapp oznámí, že ji stahuje, a po jejím ověření nahradí čekající balíček, takže už nemusíte nejprve instalovat každou mezilehlou alfu. Dokud stahování běží, kontrola to řekne místo toho, aby oznámila, že starší aktualizace je připravena (issue 1081).
+- Tóny upozornění (požadavek z issue 1080): když u zvuku oznámení na pozadí soukromých chatů nebo skupin vyberete "Vlastní" (Nastavení > Zvuky událostí), tlačítko "Vybrat zvukový soubor..." nyní otevře výběr souboru, takže nemusíte psát cestu. Totéž tlačítko je u tónu pro jednotlivou konverzaci v Údajích o konverzaci a v okně upozornění na úpravy.
+- Seznam zpráv: když stisknete Home (nebo jdete nad první zprávu) a starší zprávy dorazí ze serveru, NVDA nyní přejde na zprávu, která byla před načtením první, přečte ji jako zaměřenou a vybranou a šipka nahoru pokračuje do starších zpráv. Dříve NVDA zůstával na původním prvním řádku, hlášeném jako mimo obrazovku, a nové zprávy z něj nebyly dostupné (issue 1093).
+- Nová konverzace: hledání „Meta AI“ zobrazovalo dvě konverzace, z nichž fungovala jen jedna; nyní se zobrazuje jen jedna. Šipka dolů v poli hledání také přechází rovnou na seznam výsledků.
+- Úprava zpráv (issue 1098): po úpravě vlastní zprávy se po opuštění konverzace a návratu do ní znovu zobrazil původní text; upravený text se nyní ukládá.
+- Prohledat všechny konverzace (požadavek v issue 1101): v okně Ctrl+Shift+G nový seznam "Typ" zúží hledání na odkazy, fotky, videa, zvuk a hlasové zprávy nebo dokumenty spolu s napsaným textem. "Všechny zprávy" nechává hledání, jak bylo.
+- Prohledat všechny konverzace, kontakty (požadavek v issue 1101): seznam "Typ" v okně Ctrl+Shift+G má novou volbu "Kontakty a chaty". Vypíše chaty, skupiny a uložené kontakty, jejichž jméno nebo číslo obsahuje napsaný text, i kontakty, kterým jste nikdy nepsali; každý řádek říká, zda jde o chat, skupinu nebo kontakt, a Enter otevře chat, pro kontakt bez chatu ho vytvoří.
+- Zkratky (issue 1100): při ukládání nastavení zpráva o konfliktu zkratek nyní uvádí příkaz a klávesu, které jsou v konfliktu, a také příkazy, které už klávesu používají. Okno Zkratky se otevře s tímto příkazem vybraným, takže tlačítko Změnit je na jeden Tab.
+- Píše a nahrává zvuk: WinZapp několikrát oznamoval, že stejná osoba píše nebo nahrává zvuk, protože WhatsApp toto upozornění opakuje zhruba každých 10 sekund, dokud osoba pokračuje. Nyní se oznámí jen jednou při každém nepřerušeném psaní nebo nahrávání, u obou enginů, a znovu se oznámí, když osoba přestane a začne znovu.
+- Píše a nahrává zvuk: dokud píšeš nebo nahráváš, WinZapp nyní toto upozornění druhé osobě opakuje každých 10 sekund, stejně jako oficiální aplikace, aby "píše" a "nahrává zvuk" nezmizelo z jejího telefonu uprostřed dlouhé zprávy či nahrávky. Když na pár sekund přestaneš psát, upozornění skončí.
+- Globální zkratky (issue 1113): v Nastavení > Klávesové zkratky nyní stisknutí Shift před Ctrl nebo Alt při zachytávání globální zkratky počká na zbytek kombinace, místo aby řeklo „Použijte Ctrl nebo Alt s písmenem nebo číslicí“. V Nastavení > Obecné nyní samotná klávesa Delete vymaže pole globální zkratky a kombinace jako Ctrl+Alt+Shift+Backspace se zachytí, místo aby pole vymazaly.
+- Globální zkratky (požadavek z issue 1112): klávesa Windows nyní může být součástí globální zkratky, například Win+Ctrl+W, u zkratky pro zobrazení WinZappu a zkratek pro přijetí a odmítnutí hovoru. Pole pro zachycení v Nastavení zaznamená klávesu Windows spolu s Ctrl nebo Alt. Vlastní modifikační klávesy, například Insert nebo CapsLock, stále nejsou podporovány.
+- Můj status: když v Alt+5 > Můj status otevřete video nebo fotku z vlastních statusů, obraz se nyní zobrazí celý, protože se okno zvětší, aby se do něj vešel (dříve byl oříznutý nebo mimo dohled). Fotky z vašich statusů se nyní v okně zobrazují, jako už dříve u statusů ostatních.
+- Statusy: v okně "Můj status" nové tlačítko "Zobrazit zobrazení" ukazuje, kdo a kdy zobrazil aktuálně zobrazený status, a to jak ve WPPConnect, tak v Neonize (uložená jména, nikdy syrové číslo).
+- Meta AI (issue 1122): odpověď Meta AI už není useknutá uprostřed věty v seznamu zpráv, v seznamu konverzací ani v okně otevřeném klávesou Enter a není označena jako „Upraveno“, když ji nikdo neupravil. WinZapp odpověď několik sekund po doručení načte znovu, aby uložil celý text.
+- Hlasové zprávy a videa: posuvník průběhu přehrávání nyní čte pozici jako úplnou větu ve vašem jazyce, například „1 minuta a 40 sekund, celkem 2 minuty a 29 sekund“ nebo „5 minut, celkem 1 hodina, 4 minuty a 19 sekund“, se správným číslem a bez nulových částí. Aktualizuje se při převíjení posuvníkem nebo klávesnicí.
+- Nápověda > „Oficiální stránka“ otevře web WinZapp (https://blind-center.com.br/projects/winzapp/) v prohlížeči.
+- Okno rychlého psaní virtuálního bufferu: odeslání zprávy hned po synchronizaci na pozadí už neřekne „Zpráva nebyla odeslána“, pokud je chat stále stejný.
+- Meta AI (issue 1122): odpovědi Meta AI byly stále useknuté uprostřed věty, i v konverzacích person s jiným názvem (například „Muse“). WinZapp nyní používá úplnější text odpovědi a každou takovou odpověď načte znovu a tyto odpovědi nikdy nejsou označeny jako „Upraveno“.
+- Meta AI (issue 1122): starší odpovědi Meta AI, které se v seznamu zpráv zobrazovaly bez textu („nepodporovaná zpráva“), se po synchronizaci konverzace nyní jednotlivě načtou znovu.
+- Meta AI v Neonize (issue 1122): odpovědi Meta AI, které WhatsApp posílá po částech jako úpravy, se neaktualizovaly: odpověď zůstala s prvními slovy nebo prázdná („Nekompatibilní zpráva“). Nyní každá úprava nahradí text odpovědi. Již uložené neúplné odpovědi se tím neobnoví.
+- Zprávy sobě: zprávy staré skupiny (jejíž adresa obsahuje pomlčku), které dřívější verze omylem sloučila s tímto chatem, se při spuštění WinZappu vrátí do své skupiny. Dříve zůstávaly ve vašem vlastním chatu, který mohl ukazovat stovky zpráv této skupiny.
+- Přeposílání zpráv s popiskem (Neonize): při přeposlání fotky, videa nebo dokumentu s popiskem kopie dorazila do cíle, ale v konverzaci se objevila až po jejím opětovném synchronizování (Shift+F5) a kdo si myslel, že přeposlání selhalo, přeposlal ji znovu. Nyní se kopie v cílové konverzaci objeví hned po odeslání.
+- Hovory: seznamy mikrofonu a reproduktoru v okně zvuku hovoru nyní ukazují zařízení pod stejnými názvy jako Nastavení > Zvuk, jedno na zařízení, místo opakovaných, zkrácených nebo kódových názvů. Uložené zařízení, které není připojeno, zůstává v seznamu.
+- Klíč Pix: klíč Pix odeslaný v konverzaci nebo ve skupině se zobrazoval jako „Aktualizace objednávky, referenční číslo ...: Požadována platba, celkem R$ 0,00“, jako by šlo o objednávku. Řádek nyní říká „Klíč Pix přijat“ nebo „Klíč Pix odeslán“, s typem klíče a jménem, na které je registrován, bez jakékoli částky. Enter na zprávě nebo „Zobrazit klíč Pix...“ v kontextové nabídce otevře okno s klíčem a pokyny a tlačítko „Kopírovat klíč Pix“ klíč zkopíruje (i ve skupinách). Již uložené klíče Pix se zobrazují jako dříve.
+- Příchozí hovory: hovor odmítnutý nebo přijatý v telefonu, případně ukončený volajícím, už ve WinZappu nepokračuje v vyzvánění. Vyzvánění, okno hovoru i lišta hovoru v okně se zastaví a čtečka obrazovky řekne „Hovor skončil“ (issue 1145).
+- Zvuk pravopisné chyby je nyní vlastní krátký tón ze dvou not místo toho, který přehrává NVDA, takže při zapnutém upozornění na pravopisné chyby v NVDA se oba už nepřekrývají.
+- Pozvánky do skupin (issue 1160): pozvánka do skupiny odeslaná v konverzaci se nyní zobrazuje v seznamu zpráv („Pozvánka do skupiny ...“, s textem pozývajícího), v náhledu seznamu konverzací a v oznámení, místo aby konverzace zůstala prázdná. Stisknutím Enter na pozvánce otevřete okno připojení ke skupině přes odkaz, které skupinu zobrazí a připojí vás až po stisknutí tlačítka; zavřením okna pozvánku odmítnete.
+- Výběr reakcí (issue 1163): při změně odstínu pleti emoji šipkami doleva a doprava čtečka obrazovky už nové emoji neoznamuje dvakrát.
+- Přepínání chatů (PR 1175, autor nibarAhmed): otevření jiného chatu ve Windows je rychlejší, v hlavním okně i ve virtuálním bufferu. Seznam zpráv teď nahradí všechny řádky najednou místo jejich mazání jednoho po druhém; obnovení téhož chatu dál zachovává pozici pro čtečku obrazovky.
+- Neonize: smazání konverzace v telefonu ji nyní odstraní i ze seznamu chatů ve WinZapp, i když telefon neuvede, do které zprávy smazání sahá (issue 1176).
+- Neonize: smazání konverzace ve WinZapp ji nyní odstraní i z telefonu, včetně Androidu: oznámení odeslané telefonu nyní nese čas svého vzniku, jako to dělá WhatsApp Web. Smazání skupiny ji také odstraní ze seznamu chatů v telefonu, bez opuštění skupiny (issue 1176, issue 1185).
+- Nastavení: pole s celými čísly (zprávy na stránku, skok kláves Page Up a Page Down, port, limity médií a hodiny zálohy profilu) jsou nyní číselná pole s pevným rozsahem: zadejte číslo nebo použijte šipky nahoru a dolů. Hodnota nad maximem se opraví během psaní (10000 se změní na 1000), hodnota pod minimem, prázdné pole nebo text, který není číslo, se opraví při opuštění pole, takže se při ukládání nezobrazí chybové okno (issue 1170).
+- Hledání (issue 1171): psaní do hledání v Nastavení a do hledání zpráv v konverzaci už nezasekává čtečku obrazovky. Hledání počká na krátkou pauzu v psaní a proběhne jen jednou; Enter a šipka dolů vždy použijí nejnovější výsledek.
+- Seznamy: rychlé napsání několika písmen v seznamu chatů pro přeposlání i v dalších seznamech a rozbalovacích seznamech nyní přejde na položku, která jimi začíná, místo aby se přeskakovalo po každém písmenu.
+- Hledání (issue 1171): seznam konverzací, archivované a zamčené konverzace, kontakty, nová konverzace, přeposílání a výběr kontaktů pro stav teď před filtrováním také počkají na pauzu v psaní, takže se čtečka obrazovky nezasekává. Šipka dolů vždy ukáže nejnovější výsledek.
+- Neonize: skupina, do které jste byli právě přidáni, nyní zobrazuje název už od první zprávy, místo aby zůstala bez názvu do druhé. Konverzace také začíná oznámením, kdo vás přidal, nebo že jste skupinu vytvořili.
+- Identita kontaktů (PR 1195, od nibarAhmed): konverzace bez názvu po synchronizaci už nezobrazuje profilové jméno jiného kontaktu, když telefon nebo propojené ID přejde na někoho jiného; staré vazby se ruší v obou směrech a zprávy z historie jen doplňují mezery, aniž by nahradily známou dvojici.
+- Dlouhé kódy odeslané samostatně se teď zobrazují v chatech, náhledech, oznámeních a citovaných zprávách.
+- Přijaté reakce na vlastních řádcích (požadavek z issue 1196): v Nastavení > Rozhraní > Reakce, nová volba „Zobrazit přijaté reakce jako samostatné řádky v seznamu zpráv“ je ve výchozím stavu vypnutá. Po zapnutí se každá reakce, kterou někdo jiný dá zprávě, objeví i jako řádek seznamu, za jménem toho, kdo reagoval, například „reakce ❤️ na: text zprávy“, takže ji čtečka obrazovky najde při procházení chatu. Reakce zůstává také na řádku původní zprávy. Vaše vlastní reakce a odebrané reakce řádek nedostanou.
+- Stavy (Neonize): seznam těch, kdo viděli váš stav, nyní zobrazuje, kdo ho viděl, i u hlasového stavu nebo jiného stavu, jehož potvrzení o přečtení přišlo bez příznaku "můj" a ukládalo se jako obyčejné přečtení. Zobrazení cizího stavu v telefonu se také už neobjevuje jako vaše zhlédnutí.
+- Oblíbené zprávy v údajích konverzace nebo skupiny: Enter na zprávě teď otevře konverzaci u této zprávy, stejně jako v celkovém seznamu oblíbených, místo aby stiskl tlačítko Zpět.
+- Firemní chaty (například Mercado Livre): oddělovač nepřečtených zpráv se nyní zobrazí po otevření chatu, když jsou nové zprávy šablony, tlačítka nebo objednávky firmy, místo aby se vše zobrazilo jako přečtené.
+- Synchronizace: kontrola zastaralých chatů (pojistka, která znovu načte chaty, které WhatsApp přestal aktualizovat) nyní roste s velikostí účtu, místo aby v každém kole procházela jen 5 chatů, takže hodinový limit bez kontroly chatu platí i pro účty s více než 300 chaty (issue 1239).
+- Nastavení: volba, nastavení nebo klíč AI, který stále čeká na zaneprázdněný soubor, se už neztratí při zavření WinZappu a nevrátí ho zpět ani hodiny nastavené zpět, ani zápis starší verze. Odstranění klíče AI už neblokuje poškozený deník a přenosná kopie účtu obsahuje i čekající změny v app.json.
+- Skupiny, které jste opustili: do skupiny, kterou jste opustili (z WinZappu, z telefonu nebo vyřazením), už nelze psát. Na místě pole zprávy se objeví text „Do této skupiny nemůžete posílat zprávy, protože už nejste jejím účastníkem.“, ke kterému se dostanete klávesou Tab nebo zkratkou pole zprávy, a odesílání, přikládání i nahrávání jsou vypnuté. Stejný text nahrazuje pole ve skupinách, kam smějí psát jen správci. Dříve šlo psát a odeslat a WhatsApp zprávu odmítl.
+
+V3.0.1.0
+
+Toto vydání přináší opravy oproti verzi 3.0.0.0.
+
+OPRAVY
+
+- Přeposílání: okno přeposílání nemělo žádný limit příjemců a Ctrl+Shift+mezerník vybral všechny kontakty najednou, kvůli čemuž už WhatsApp zablokoval účet jednoho uživatele za hromadné odesílání. Nyní, stejně jako ve WhatsAppu, lze přeposlat zprávu najednou nejvýše do 5 chatů. Pokus o výběr šestého (pomocí Ctrl+mezerník, mezerník, Shift+šipka dolů, Shift+Home, Shift+End nebo Ctrl+Shift+mezerník) zobrazí okno s upozorněním na limit a nic se nevybere; zrušte výběr jednoho chatu, abyste mohli vybrat jiný.
+
+V3.0.0.0
+
+Hlavními novinkami tohoto vydání jsou nový engine Neonize, rychlejší a lehčí, který se k WhatsAppu připojuje bez prohlížeče (WPPConnect zůstává k dispozici jako alternativa), skupinové hovory a odkazy na hovory a vylepšení AI: shrnutí, pomoc s psaním, překlad zpráv (online i offline) a lepší přepisy a popisy. Přináší také komunity, kanály, seznam kontaktů, přepracované okno nastavení a tři nové jazyky.
+
+NOVINKY
+
+- Dva enginy připojení. Neonize se k WhatsAppu připojuje bez prohlížeče a bez Node.js, přes místní most, a je nyní doporučeným enginem pro běžné použití; WPPConnect zůstává k dispozici jako alternativa. Při prvním spuštění se WinZapp zeptá, který použít, okno párování má seznam „Engine připojení“ a v Nastavení > Připojení ho můžete později změnit; změna vyžaduje potvrzení a WinZapp se restartuje s vybraným enginem. Každý engine si uchovává vlastní připojení, takže když přepnete a vrátíte se, nepřijdete o žádné z nich. Pokud už používáte WPPConnect, zůstanete u něj, dokud nepřepnete, a jednorázové upozornění vám změnu nabídne. WinZapp už Node.js nedodává: když zvolíte WPPConnect, stáhne Node.js s ověřeným kontrolním součtem a před připojením WPPConnect nastaví. Neonize funguje také ve Windows na ARM a na Macu na Apple Silicon i Intel. Níže uvedené funkce fungují s oběma enginy, pokud není uvedeno jinak.
+
+- Neonize, párování a historie: při připojování volíte, kolik historie přinést (jen nedávné zprávy, 30 dní, 6 měsíců, 1 rok, celou, nebo vlastní období) a WinZapp se telefonu stále ptá na konverzace a starší zprávy, které WhatsApp v první dávce vynechává; klávesa Home se na starší zprávy ptá, dokud žádné nezbudou. Zatímco telefon historii posílá, WinZapp to oznámí, požádá vás, abyste na telefonu nechali WhatsApp otevřený, a upozorní, když se přenos zastaví, obnoví a skončí. U WPPConnect se WinZapp po první synchronizaci také ptá telefonu na chaty mimo první dávku.
+
+- Komunity: okno „Nový chat“ má tlačítko „Komunity“ se seznamem komunit, ve kterých jste, s jejich popisem, správci a skupinami, ke kterým jste se připojili. Enter nebo „Otevřít skupinu“ přejde do skupiny; tlačítko otevře skupinu s nejnovější aktivitou; filtr zobrazí všechny skupiny, ty, ve kterých jste, nebo ty, ve kterých nejste; a můžete se ke skupině připojit, požádat o připojení a žádost zrušit. Správci mohou přidávat a odebírat skupiny, povyšovat a degradovat správce, komunitu deaktivovat a vytvořit novou a WinZapp ohlásí, že je akce hotová, teprve když ji WhatsApp zobrazí. Komunity jsou také řádkem navigačního seznamu (Alt+8). Ve skupinách s oznámeními „Odpovědi na oznámení komunity“ v nabídce zprávy čte a odesílá odpovědi. Enter na komunitě v seznamu chatů otevře panel Komunity na skupinách této komunity (volba v Nastavení > Rozhraní > Chaty, ve výchozím stavu zapnutá).
+
+- Kanály: nové okno Kanály (Alt+9, také v navigačním seznamu) zobrazí kanály, které sledujete, nebo prohledává adresář WhatsAppu podle kategorie a zobrazení (doporučené, populární nyní, oblíbené, nové). Kanál můžete otevřít a číst jeho příspěvky, sledovat ho nebo přestat sledovat, ztlumit ho, zkopírovat jeho odkaz, začít sledovat kanál z odkazu a vytvořit nový. Ve vlastních kanálech můžete zveřejňovat text, fotografie, videa a ankety, upravovat a připínat příspěvky, volit, kdo může reagovat, číst statistiky, které zobrazuje WhatsApp Web (od 100 sledujících), kanál upravit, smazat a spravovat správce a pozvánky. Pozvánky ke sledování nebo správě kanálu se zobrazují v chatu. Zobrazení kanálů v seznamu chatů je samostatná volba v Nastavení > Rozhraní > Chaty, ve výchozím stavu vypnutá.
+
+- Kontakty: navigační seznam získává „Kontakty“, s uloženými kontakty po jednom řádku na osobu, i když je kontakt uložen pod dvěma adresami. „Hledat kontakty“ filtruje podle jména nebo čísla a tlačítka a místní nabídka otevřou konverzaci, zahájí hlasový nebo videohovor, zobrazí podrobnosti, kontakt smažou, zablokují nebo odblokují, nebo přidají nový. „Enter na kontaktu“ určuje, co Enter udělá.
+
+- Zprávy s hvězdičkou: nové okno (Alt+0 nebo řádek „Zprávy s hvězdičkou“ navigačního seznamu) vypíše každou zprávu s hvězdičkou z každého chatu a má vyhledávací pole; Enter otevře chat na dané zprávě a Delete hvězdičku odebere. Okna Informace o chatu a Informace o skupině mají kartu „Zprávy s hvězdičkou“ se stejnými akcemi pro daný chat. Zprávy s hvězdičkou nyní končí slovem „S hvězdičkou“, jako „Upraveno“ a „Přeposláno“, a nová volba v Nastavení > Rozhraní > Zprávy ho říká na začátku řádku.
+
+- Skupinové hovory: skupinové chaty mají nyní tlačítka hlasového a videohovoru a příchozí skupinový hovor vyzvání, je ohlášen názvem skupiny a lze ho přijmout. Hovor, který se rozrostl na více lidí, se vypisuje podle jeho účastníků, jako v telefonu, a hovor, který pokračoval bez vás, se už nezobrazuje jako přijatý. K hovorům zahájeným v telefonu se lze znovu připojit: „Připojit se k probíhajícímu hlasovému hovoru“ (nebo videohovoru, kamera vypnutá) nahradí tlačítka hovoru, dokud je hovor k dispozici, „Vrátit se do hovoru“ vrátí okno hovoru a karta Hovory vypisuje probíhající hovory, včetně těch mimo skupiny. Skupinu s více než 32 lidmi nelze ve WhatsAppu volat a WinZapp to oznámí.
+
+- Hovory s více lidmi: „Účastníci hovoru“ ukazuje jmény, kdo je připojen, se zkratkou Ctrl+Shift+P; WinZapp říká, kdo se připojuje a kdo odchází (dvě volby v Nastavení > Hovory, ve výchozím stavu zapnuté) a seznam se aktualizuje sám. „Přidat účastníky“ přidá lidi do probíhajícího hovoru, z členů skupiny nebo z vašich kontaktů a konverzací, s polem pro zadané číslo; funguje se čtečkou obrazovky, se stejnými klávesami pro označování jako seznamy konverzací a s hlasovým výsledkem.
+
+- Odkazy na hovory: v Hovorech (Alt+6) „Vytvořit odkaz na hovor“ vytvoří odkaz na hlasový nebo videohovor, který můžete zkopírovat, poslat do chatu nebo se k němu připojit. Odkaz call.whatsapp.com ve zprávě se připojí k jeho hovoru klávesou Enter nebo „Připojit se k hovoru“ a odkaz otevřený v prohlížeči se připojí také ve WinZappu, když je to program nastavený pro otevírání odkazů WhatsApp. Kdo se připojí první, je správcem hovoru: lidé bez účtu WhatsApp čekají v čekárně, WinZapp řekne každé jméno a tlačítko je pustí dovnitř nebo odmítne.
+
+- Ovládání hovoru: Ctrl+M vypne nebo zapne mikrofon z libovolného ovládacího prvku okna hovoru a okno odchozího hovoru oznámí, kdy vyzvání nebo se připojí. Během hlasového hovoru ve Windows 11 „Sdílet zvuk počítače“ posílá zvuk systému nebo zvuk jedné aplikace, s NVDA nebo bez něj, v hlasitosti, kterou zvolíte, a pokračuje, i když vypnete mikrofon. Ctrl+Alt+Shift+Enter přijme vyzvánějící hovor z libovolného okna a Ctrl+Alt+Shift+Backspace ho odmítne nebo ukončí probíhající hovor. Stereo mikrofony a sluchátka jsou podporovány ve sdíleném režimu, s návratem k mono.
+
+- Hovory, další: individuální hovory lze překládat živě pomocí Gemini Live Translate, v jednom nebo obou směrech. U Neonize se hlas druhé osoby přehrává pomocí NetEQ, který vyrovnává kolísání sítě a výpadky zvuku, v individuálních i skupinových hovorech, WinZapp přehrává tóny vyzvánění a připojení, které přehrává WhatsApp Web, a zvuk „Hovor ukončen“ (nová zvuková událost) a hovory, které zahájíte, se zobrazují v historii hovorů ve vašem telefonu.
+
+- Shrnutí pomocí AI, jako ve WhatsAppu: otevřená konverzace získává „Shrnout nepřečtené zprávy“ (Ctrl+Shift+U; tlačítko se zobrazí při 10 nebo více nepřečtených zprávách), nabídka seznamu chatů shrnuje bez otevření chatu a bez jeho označení jako přečteného a nabídka zprávy shrnuje od zprávy do konce (Alt+Shift+I) nebo vybrané zprávy (Ctrl+Alt+Shift+I). Používá poskytovatele nastavené v Nastavení > Online AI, otevře se v okně s doplňujícími otázkami a tlačítkem Kopírovat a uvádí, že ho vytvořila AI. Hlasové zprávy vstupují jako text, s uloženým přepisem nebo místním či online přepisem podle vaší volby, s vlastním souhlasem, který se v zamčených chatech vyžaduje pokaždé.
+
+- Pomoc s psaním: tlačítko za Emoji, místní nabídka pole zprávy a Alt+Shift+H otevřou okno, které váš koncept opravuje, přeformulovává, mění jeho tón pomocí vašich poskytovatelů AI (ne Meta AI) nebo ho překládá. Před odesláním konceptu se žádá o souhlas, výsledek se před nahrazením textu zobrazí v náhledu a nic se neodesílá automaticky.
+
+- Překlad zpráv: Shift+Enter na textové zprávě nebo její místní nabídka ji přeloží. V Nastavení > Online AI volíte poskytovatele (vaše poskytovatele AI, Grok, vlastní adresu kompatibilní s OpenAI nebo Anthropic, překladatelské služby LibreTranslate, DeepL, Google Cloud Translation, Microsoft Translator a Google Translate, Ollama, LM Studio nebo offline model v tomto počítači), cílový jazyk a zda překlad nahradí text, bude následovat za ním, nebo se otevře v okně. Automatický překlad přijatých zpráv funguje ve všech chatech nebo jen v těch, které zvolíte, s maximálním stářím a denním limitem, a nikdy v zamčených chatech. „Přeložit odsud do konce“ (Alt+Shift+Y) a hromadná akce přeloží najednou až 50 zpráv.
+
+- Mistral je k dispozici pro online přepis, popisy obrázků a extrakci textu z PDF. Výchozím modelem Google Gemini je nyní Gemini 3.5 Flash-Lite, který narazí na méně chyb vysoké vytíženosti; model, který jste si zvolili sami, se zachová.
+
+- Hlasové zprávy: je jen jedno tlačítko nahrávání. Nastavení > Zvuk volí Automaticky, Mono nebo Stereo a datový tok (32 až 256 kb/s, výchozí 64 pro mono a 128 pro stereo). Stereo nahrávka je skutečná hlasová zpráva, která se přehraje na iPhonu, a v režimu Automaticky se nahrávka s jedním tichým vstupem odešle v mono, takže vás slyší na obou stranách.
+
+- Potlačení šumu: se zapnutým „Zapnout potlačení šumu mikrofonu“ může Nastavení > Zvuk stáhnout neuronový model a nové okno „Nastavení potlačení šumu“ volí neuronové nebo běžné potlačení, procesor, na kterém běží (počítače, karta NVIDIA s CUDA 12 nebo 13, nebo Core ML na Macu) a zda zpracovávat při nahrávání, nebo při odesílání. Pokud selže, zvolíte mezi odesláním se základním potlačením a ponecháním zprávy čekající.
+
+- Nahrávání mikrofonu spolu se zvukem počítače se nyní odesílá jako hlasová zpráva (Ctrl+Shift+H), ve stereo, když oba kanály nesou zvuk. Na Macu to funguje v macOS 14.4 a novějším a WinZapp oznámí, když macOS čeká na oprávnění k mikrofonu nebo ho odepřel. Hlasové zprávy a zvuk lze také uložit jako MP3 v Uložit jako.
+
+- Přepracované okno Nastavení: vyhledávací pole a seznam kategorií (šipky mění kategorii, Tab vstoupí do jejích voleb), s několika sloučenými kategoriemi a dalšími proměněnými v tlačítka, která otevírají každé své okno. Nastavení WhatsAppu (nabídka Soubor) otevře Nastavení na vlastní kategorii. Nová kategorie Pokročilé nastavuje úroveň protokolu, pevný port pro místní API a „Zobrazovat všechny aktualizace serveru WPPConnect“ a má „Exportovat protokoly tohoto účtu...“. Každý ovládací prvek má vlastní písmeno Alt v každém jazyce a Nastavení se otevře okamžitě, přičemž každou stránku sestaví, až když na ni poprvé přejdete.
+
+- Klávesové zkratky: seznam je strom podle kategorií s polem, které najde příkazy podle kláves, které stisknete, a změněné klávesy se nyní uplatní u všech účtů (políčko je ponechá jen pro jeden účet). Nové příkazy: Ctrl+Alt+Shift+F1 až F10 přiřadí rychlé chaty, které Ctrl+Shift+F1 až F10 otevřou odkudkoli, deset příkazů reaguje na zprávu s fokusem reakcí na pozici 1 až 0 v Nastavení > Rozhraní > Reakce (bez klávesy, abyste si ji zvolili) a Alt+Nahoru a Alt+Dolů přesouvají položky v seznamu poskytovatelů AI a ve volbách nové ankety.
+
+- Koncepty: text napsaný a neodeslaný zůstává u konverzace, ve které byl napsán, včetně zmínek, a vrátí se, když ji otevřete; Nastavení > Rozhraní > Chaty vám umožňuje ponechat ho pro další konverzaci, nebo ho místo toho zahodit.
+
+- Seznam chatů a Esc: archivace chatu žádá o potvrzení, jako smazání, s polem „Už nezobrazovat“ a volbou v Nastavení, která ho znovu zapne. V seznamech chatů Esc vymaže hledání a filtry a v otevřeném chatu s hledáním zpráv první Esc vymaže hledání, obojí s volbou k vypnutí. Nové volby chatu: pokračovat tam, kde jste přestali, v seznamu zpráv, odebírat záložky po prvním použití, říkat počet nových zpráv před názvem chatu a volba, která zabrání novým zprávám v otevřeném chatu připojit se k oddělovači nepřečtených.
+
+- Oznámení: když přijde najednou mnoho zpráv, WinZapp vysloví a přehraje jen první tři (limit je v Nastavení > Obecné > Oznámení); volba určuje pořadí oznámení skupin („Nejdřív jméno účastníka“ nebo „Nejdřív název skupiny“); dvě volby vynechávají archivované a ztlumené chaty z počtu nepřečtených v ikoně v oznamovací oblasti a v názvu okna; „Ohlašovat, i když WinZapp nemá fokus“ je ve výchozím stavu vypnuté, takže vás WinZapp už nevyrušuje, když pracujete v jiném programu; a „Oznamovat reakce na vaše zprávy“ lze vypnout.
+
+- Režim nepřítomnosti: po určité době bez stisku klávesy nebo kliknutí ve WinZappu (ve výchozím stavu 2 minuty, v Nastavení > Obecné > Oznámení) se zobrazujete offline a zprávy přicházející do otevřené konverzace zůstanou nepřečtené, dokud se nevrátíte. Hovor, nahrávání nebo přehrávání zvuku se počítá jako přítomnost.
+
+- Zvuky: Zvukové události získávají „Úprava vaší zprávy uložena“ a „Zprávu upravil někdo jiný“, s vlastními mluvenými volbami pro každou konverzaci, oznámení o psaní s volitelným opakovaným zvukem (ve výchozím stavu vypnuto, ztišeno při nahrávání a v hovorech), volbu zvuku „nová zpráva“ pro otevřenou konverzaci a pro ostatní, a zvuky a hovory nastavené na „výchozí v systému“ následují výchozí přehrávací zařízení Windows. Instalační program má skupinu „Zvuky k instalaci“ a okno aktualizace má „Další nastavení“ (Alt+A), kde lze ponechat jen původní zvuky WhatsAppu, které nyní zahrnují zvuky, jež WhatsApp přehrává při nahrávání, odesílání a příjmu zpráv. Importované balíčky a vaše vlastní zvuky se nikdy nemění.
+
+- Připnuté zprávy: okno „Připnuté zprávy“ má nyní místní nabídku a zkratky seznamu zpráv. „Odepnout vybrané“ odepne vybrané zprávy najednou (Ctrl+Shift+P je připne nebo odepne, když jsou zapnuté hromadné zkratky) a volba v Nastavení > Přístupnost > Mluvený obsah zabrání WinZappu říkat při otevření chatu, kolik zpráv je připnuto.
+
+- Zprávy: kopírování vybraných zpráv kopíruje také jejich dokumenty, zvuk, obrázky a videa, které lze vložit společně pod jejich původními názvy; Ctrl+C na souboru na kartě Média soubor zkopíruje; kopírování jen popisku řekne „Popisek zkopírován“; „Text zprávy“ (Alt+C) má „Zalamovat dlouhé řádky“; a tlačítko Otevřít otevírá soubory pod jejich skutečným názvem. „Zkusit odeslat znovu“ (Ctrl+Shift+Y) znovu odešle zprávu nebo stav, které selhaly nebo nebyly potvrzeny; nic se znovu neodesílá samo. Kulatá videozprávy se zobrazují jako videa a zpráva s odkazem si při přeposlání zachová náhled odkazu, přičemž čtečka obrazovky říká, když se náhled načítá, přidal nebo není k dispozici.
+
+- Firemní zprávy: na tlačítka zprávy lze odpovídat (odpověď, rychlá odpověď, tlačítka šablony a řádky seznamu odešlou odpověď, odkazy se otevřou, tlačítka kopírování zkopírují kód, tlačítka hovoru řeknou číslo), objednávky lze otevřít s jejich položkami a kupující může potvrdit objednávku zaplacenou mimo aplikaci. Šablony si zachovávají text a tlačítka a ClickBus zobrazuje své cesty celé.
+
+- Ankety: při vytváření ankety jsou k dispozici „Skrýt jména hlasujících“, časový limit (žádný, 1 hodina, 8 hodin, 24 hodin, 3 dny nebo 7 dní) a Posunout nahoru a Posunout dolů pro volby a Zobrazit hlasy řekne „Skryté jméno“ u ankety, která je skrývá.
+
+- Stav: stav můžete smazat pro všechny klávesou Delete nebo jeho tlačítkem; zveřejňování probíhá po jednom a velké video se během nahrávání nehlásí jako neúspěšné; stavy, které se neodeslaly, zůstávají na kartě Stav; a stavy s polohou, anketou, kontaktem a další zobrazují správný popisek.
+
+- Odkazy WhatsApp: odkaz wa.me nebo api.whatsapp.com otevře chat s daným číslem, i když to není kontakt, se zprávou z odkazu připravenou v poli zprávy. Nainstalovaná verze se pro tyto odkazy zaregistruje při prvním spuštění; přenosná verze má volbu v Nastavení > Obecné.
+
+- Aktualizace: nová volba v Nastavení > Obecné stahuje aktualizace sama, bez ptaní, a instaluje je při ukončení (Nápověda > Nainstalovat staženou aktualizaci instaluje okamžitě). Přenosná verze při prvním spuštění nabídne použití kopie účtů WinZappu nainstalovaného v počítači místo propojení dalšího zařízení a „Při spuštění WinZappu připojit všechny účty“ ve správci účtů otevře všechny spárované účty na pozadí.
+
+- Místní přepis: se zapnutým automatickým přepisem „Přepsat také ty, které dorazí pozdě“ přepisuje přijaté zprávy bez ohledu na jejich stáří, hlasové zprávy, které dorazí společně po uspání počítače, se už nepřeskakují, chat volí mezi žádným automatickým přepisem, online nebo místním a ve Windows ARM64 whisper.cpp používá nativní sestavení, s volitelným sestavením pro CUDA 13. „Přepisovat bez okna s průběhem“ zařadí další zprávu do fronty místo jejího odmítnutí a je načten vždy jen jeden model, takže přepínání účtů už nezaplňuje paměť.
+
+- Úložiště: Nastavení > Úložiště získává Správce úložiště, který ukazuje velikosti a pokrytí, zobrazuje náhled odstranění místních kopií a umožňuje je obnovit; vyčištěná média lze znovu vyžádat jedno po druhém. U Neonize neexistuje profil prohlížeče, takže se záloha profilu nezobrazuje.
+
+- Arabština, čeština a italština: WinZapp je nyní dostupný v arabštině (s úplným návodem k použití a instalačním programem), v češtině (rozhraní, návod k použití, instalační program a poznámky k vydání, za překlad děkujeme uživateli jaxcze) a v italštině (program; návod k použití a tyto poznámky k vydání jsou zatím v angličtině). Lze je také zvolit jako jazyky, do kterých se zprávy překládají. Španělština nyní všude říká „chat“ a arabština používá pro přepis „تفريغ“.
+
+- Nastavení WhatsAppu > Soukromí má volbu „Ponechat chaty archivované“ a chat archivovaný na zařízení, které ji má vypnutou, se po nové zprávě vrátí do seznamu, jako v telefonu.
+
+VYLEPŠENÍ
+
+- Nastavení se otevírá a WinZapp se spouští rychleji: do databáze se přepisují jen kontakty, které se změnily, velké ladicí protokoly jsou ztišeny a napůl stažené složky Chrome se uklízejí. Po dlouhé době offline WinZapp přijímá nahromaděné zprávy, aniž by se při každém zápisu do databáze zasekávalo rozhraní, a zatímco WhatsApp ještě doručuje staré zprávy, název okna dál říká „Aktualizace chatů“ a seznam zůstává v klidu.
+
+- Chaty drží krok s ostatními zařízeními: archivace, ztlumení, připnutí, zamčení, smazání, vymazání, mizející zprávy, soukromí, „Ponechat chaty archivované“, seznamy, blokování, kontakty, profilové fotografie, nastavení skupin a správci, zprávy s hvězdičkou a připnuté, zprávy smazané jen pro vás a hlasy v anketách se ve WinZappu aktualizují, když mu to WhatsApp oznámí, bez úplné synchronizace.
+
+- Mnoho aktualizací přítomnosti kontaktů za sebou (psaní, online) už nezasekává WinZapp ani nezpomaluje počítač u účtů s mnoha chaty a ukazatele psaní a nahrávání se uchovávají pro každou konverzaci a zůstávají k dispozici, i když WhatsApp ohlásí kontakt jako offline. Ve skupinách WinZapp vypíše všechny, kdo píšou nebo nahrávají současně.
+
+- Potlačení ozvěny v hovorech bylo přestavěno na potlačovači WebRTC, stejném enginu, jaký používají Google Meet a WhatsApp: mluvení přes reproduktor notebooku nebo se zpětnou smyčkou mixu už nezpůsobuje, že druhá osoba slyší svůj vlastní hlas, ani když se ozvěna vrací po více než půl sekundě. Je ve výchozím stavu zapnuté, i pro ty, kdo WinZapp už používali, a potlačení šumu mikrofonu v hovorech ho také používá. Nahrávání mikrofonu se zvukem počítače také na pomalých počítačích už neskáče ani se nezastavuje s „problémem se zvukovým zařízením“.
+
+- Kontakt má nyní jedno jméno: když někdo změní své profilové jméno, všechny jeho zprávy, staré, skupinové i citovaná zpráva odpovědi okamžitě zobrazí nové jméno a jméno uloženého kontaktu se profilovým jménem nenahrazuje. Nová zpráva ze smazané konverzace ji vrátí do seznamu a číslo zadané v novém chatu otevře chat pod adresou, kterou WhatsApp zná, s 9. číslicí brazilských mobilů nebo bez ní, bez duplicity.
+
+- Seznam chatů využívá celou šířku seznamu a zobrazí jeden řádek, který to říká, když filtr nebo hledání nic nenajde. Nová odpověď nebo odeslaná zpráva se už nezobrazí nad originálem, když jsou hodiny počítače pozadu za hodinami WhatsAppu.
+
+- WPPConnect Server byl aktualizován na 2.10.99, s WPPConnect 2.4.7 a WA-JS 4.8.6. Čtení historie zpráv už nehromadí kopie v paměti, WinZapp zavírá prohlížeč automaticky, jen když ho otevřel, čekání na načtení WhatsApp Webu funguje, i když je stránka skrytá, a média přijatá bez adresy ke stažení se stahují podle ID zprávy. Když dochází místo na disku (pod 4 GB), WinZapp bezpečně zavře WhatsApp dřív, než se session ztratí, a sám se znovu připojí, jakmile je volných 5 GB. Zatímco WhatsApp Web synchronizuje dlouhou historii, WinZapp říká „synchronizace s WhatsAppem...“ místo toho, aby účet zobrazil jako odpojený.
+
+- Dlouhé chaty a synchronizace: obnovení chatu s tisíci zpráv už nezasekává okno, „Zprávy zobrazené při otevření chatu“ přijímá nejvýš 1 000 a WinZapp žádá WhatsApp Web o uvolnění paměti po velkých dávkách zpráv. Historie neznámých skupin se obnovuje bez zamrzání rozhraní a „Stahuji média: X z Y“ počítá jen média, která zbývá stáhnout.
+
+- Aktualizace: instalace a sestavování běží s nižší prioritou, takže čtečka obrazovky dál mluví, několik účtů na sebe před instalací čeká se zavřením, nainstalovaná aktualizace si po zavření WinZappu zachová vlastnictví, úspěšná aktualizace vymaže dřívější upozornění na selhání a neúspěšná otevře pokyny k obnovení.
+
+- Přehrávání zvuku: když zvuková karta nebyla při otevírání zvukového výstupu WinZappem dostupná, WinZapp ho při selhání přehrávání obnoví a řekne to, pokud stále nemůže přehrávat; zvuky oznámení fungují dál po přepnutí zvukového zařízení; a zvukové zařízení zvolené v Nastavení, které není při spuštění připojené, se oznámí jednou, mezitím se použije výchozí zařízení systému, místo okna, které zdržovalo spuštění.
+
+OPRAVY
+
+- Připojení: po Soubor > Odpojit se okno „Připojit k WinZapp“ otevře nad hlavním oknem, takže je vidět QR kód. S nejnovějšími verzemi WhatsApp Webu už není účet, který byl dříve propojen, odhlášen při každém spuštění WinZappu a obnovení uloženého profilu prohlížeče počká na zavření předchozího prohlížeče a při selhání vrátí původní. Když WhatsApp dočasně odmítá párovací kódy pro nějaké číslo, WinZapp to řekne a doporučí QR kód.
+
+- Zprávy a chaty: nepřečtené konverzace už mizí z filtru Nepřečtené po aktualizaci nebo restartu, připnuté zprávy skupiny, jejíž připnutí jsou stará, se načtou, blokování neuloženého čísla funguje a smazání poslední zprávy pro všechny aktualizuje náhled v seznamu. Když přepnete konverzace, tlačítka předchozí zprávy se už nezobrazují při Tabu.
+
+- Klávesnice: na brazilské klávesnici (ABNT2) „/“ a „ç“ napsané v seznamu zpráv už do pole zprávy nepíšou „Á“ a „º“, změna zkratky se okamžitě projeví u účtu, na který přepnete, a Esc zavře okno Co je nového. Alt+A už neotevírá nabídku přiložení (Ctrl+Shift+A stále ano), několik oken mělo dva ovládací prvky se stejným písmenem Alt a Uložit jako u přijatého souboru JSON ho uloží.
+
+- Vložení textového souboru uloženého jako UTF-16 do pole zprávy ho už neodešle jako zvuk: zůstane dokumentem.
+
+- Globální klávesová zkratka: když okno WinZappu čeká na odpověď, zkratka přenese toto okno do popředí a popisy obrázků pomocí AI řeknou, když poskytovateli došel kredit. Protokol účtu už nezaznamenává přístupový kód session WPPConnect.
+
+V2.1.0.0
+
+Toto vydání přináší přepis hlasových zpráv přímo ve vašem počítači, bez odesílání čehokoli kamkoli, a online AI přepis a popis hlasových zpráv, obrázků, videí, samolepek a souborů PDF.
+
+NOVINKY
+
+- Místní přepis pomocí faster-whisper: opraveno načítání knihoven CUDA ve Windows, které mohlo bránit použití grafické karty a nechat pozdější přepisy zaseknuté. Pokud se knihovny nepodaří načíst, WinZapp ohlásí problém ještě před spuštěním výpočtu na grafické kartě.
+
+- Váš stav online teď sleduje aktuální okno, i když rychle přepnete jinam, schováte WinZapp do oznamovací oblasti nebo se na pozadí znovu připojíte. Zpožděná aktualizace online už nepředběhne aktualizaci offline a neúspěšná aktualizace offline se zopakuje.
+
+- Nové zkratky, každou lze změnit na kartě Klávesové zkratky v Nastavení: Alt+8 otevře komunity odkudkoli v okně; Alt+Shift+B otevře katalog a košík firmy ve vybraném nebo otevřeném chatu; a na účtu WhatsApp Business Ctrl+Shift+N vytvoří objednávku pro kontakt chatu. Tam, kde se nepoužijí, WinZapp řekne proč. Enter na zprávě s objednávkou objednávku otevře.
+
+- Nápověda > „Co je nového od posledního zobrazení“ jednoduchými větami řekne, co se v těchto poznámkách k vydání změnilo od doby, kdy je na tomto počítači naposledy někdo otevřel: nové položky každé sekce, položky, které se změnily (v nynějším znění), a odstraněné, a celou verzi, pokud je nová. Je to stejné pro všechny účty. A tlačítko „Co je nového?“ v okně aktualizace teď ukazuje, co nabízená verze mění v těchto poznámkách, místo poznámek verze, kterou máte; u alfa verze navíc pro každou alfu od té vaší vypíše změny, které eviduje GitHub (název a číslo každého pull requestu).
+
+- Místní přepis pomocí whisper.cpp: možnost „Ponechat model načtený v paměti (faster-whisper a whisper.cpp)“ se teď týká i whisper.cpp. Když je zapnutá, model se načte jednou a mezi přepisy zůstává v paměti (nebo na grafické kartě), místo aby se načítal znovu pro každou zprávu; dosud měla tato možnost účinek jen u faster-whisper. Pokud program, který model drží načtený, nejde použít, přepis proběhne jako dřív.
+
+- V Nastavení > Místní přepis nová možnost „Přepisovat bez okna s průběhem: zůstat na zprávách nebo statusech, dokud není text hotový (stejná zkratka přepis zruší)“, ve výchozím stavu vypnutá, způsobí, že Alt+Shift+T a Alt+Shift+N přepisují bez otevření okna s průběhem: zůstanete v seznamu a výsledek se objeví, až bude hotový. Stejná zkratka na téže zprávě přepis zruší.
+
+- Reakce: v seznamu rychlých reakcí šipky doleva a doprava mění odstín pleti vybraného emoji, pokud ho má, stejně jako už v nástroji pro výběr emoji.
+
+- Košíky a objednávky: v chatech s firmou má místní nabídka chatu položku „Firemní katalog a košík...“, která vypíše produkty katalogu s cenou a dostupností a sestaví košík („Přidat do košíku...“, „Změnit množství...“, „Odebrat z košíku“, „Vyprázdnit košík“); „Odeslat objednávku“ odešle objednávku jednou, po otázce, která říká, co a komu půjde. Pokud firma svůj košík vypnula, katalog si lze dál prohlížet a WinZapp řekne, že tam objednávky nepřijímá. Zprávy s objednávkou a aktualizace objednávek se teď zobrazují v seznamu zpráv, v náhledu chatu i v oznámeních, s položkami, celkovou částkou a stavem; položka „Zobrazit objednávku...“ v nabídce zprávy otevře podrobnosti. Účty WhatsApp Business v tomto okně navíc dostanou „Přijmout objednávku“, „Odmítnout objednávku“ a „Aktualizovat stav...“ pro objednávky, které přijmou, a v nabídce chatu podnabídku „Firemní nástroje“ s položkami „Vytvořit objednávku pro tento kontakt...“ a „Přijímat košíky v mém katalogu“. Tyto možnosti prodejce se zobrazují jen na účtech WhatsApp Business, stejně jako ve WhatsApp Web. Produkt, který firma pošle ze svého katalogu, se teď zobrazí s názvem, cenou a popisem, místo aby se zobrazil jako nepodporovaná zpráva.
+
+- Žádosti o vstup do skupiny: ve skupině, kde jste správce, má okno s údaji o skupině nové tlačítko „Čekající žádosti o vstup...“. Vypíše, kdo čeká na schválení (jméno nebo číslo, jak žádost přišla — přes odkaz pozvánky, přes komunitu nebo přidáním od účastníka — a kdy), a „Schválit“ a „Odmítnout“ vyřídí vybranou žádost. WinZapp se po každé odpovědi znovu zeptá WhatsAppu na seznam a oznámí ji jako vyřízenou, až když žádost ze seznamu zmizí.
+
+- Mazání přepisů z klávesnice: Alt+Shift+Delete smaže uložený místní přepis zprávy s fokusem (dosud to uměla jen položka „Smazat přepis“ místní nabídky) a při vybraných zprávách se řídí možností „Při výběru chatů a zpráv nahradit zkratky hromadnými akcemi“. Ctrl+Alt+Shift+Delete a nová položka „Smazat uložené místní přepisy vybraných zpráv“ v podnabídce „Hromadné akce“ smažou přepisy všech vybraných zpráv, po jediné otázce, která říká kolika. Na kartě Status Alt+Shift+Delete smaže přepis statusu s fokusem. Okno „Můj status“ teď u vašich vlastních zvukových a video statusů také přijímá Alt+Shift+T, Alt+Shift+N a Alt+Shift+Delete. Všechny tyto klávesy jsou uvedené na kartě „Klávesové zkratky“ a lze je změnit.
+
+- Místní přepis statusů: zvukové a video statusy lze teď přepisovat přímo ve vašem počítači, stejnými klávesami jako v chatech. Na kartě Status Alt+Shift+T otevře text v okně s výsledkem (nebo už uložený přepis) a Alt+Shift+N ho vloží do řádku statusu v seznamu a přečte nahlas; obě klávesy lze změnit na kartě Klávesové zkratky. Nastavení > Místní přepis má tři nové možnosti, které odpovídají těm pro chaty: „Automaticky místně přepisovat přijaté zvukové a video statusy a vložit text do řádku statusu“ (ve výchozím stavu vypnuto), „Enter a mezerník přepisují zvukové a video statusy místně do řádku statusu (Alt+Shift+N je pak otevře nebo přehraje)“ (ve výchozím stavu vypnuto) a „Ukládat místní přepisy statusů spolu s nimi, aby se neprováděly znovu (mezipaměť; smaže se spolu se statusem)“ (ve výchozím stavu zapnuto), a také tlačítko „Vymazat uložené místní přepisy statusů“. Přepis se uchovává se statusem a smaže se s ním, když status vyprší. Možnost mezipaměti pro jednotlivé modely je stejná, jakou používají chaty.
+
+- Mazání zpráv s médii: když smažete fotku, video, zvuk nebo dokument, potvrzení má teď políčko „Smazat média i z telefonu“, ve výchozím stavu zaškrtnuté, stejně jako ve WhatsApp Web. Zrušte zaškrtnutí, chcete-li zprávu smazat, ale soubor uložený v telefonu ponechat. Dosud WinZapp vždy smazal i soubor z telefonu, aniž nabídl možnost volby. Políčko se objeví při mazání jedné zprávy i několika vybraných, pro vás i pro všechny, a neobjeví se, pokud žádná z nich není médium. V Nastavení > Rozhraní určuje možnost „Při mazání zprávy s médiem mít předem zaškrtnuté „Smazat média i z telefonu““, jak se políčko zobrazí na začátku.
+
+- Odkazy na pozvánky do skupin: stisknutí Enter nebo mezerníku na odkazu pozvánky (https://chat.whatsapp.com/...) uvnitř zprávy, kliknutí na něj nebo stisknutí Enter na samotné zprávě teď místo prohlížeče otevře okno WinZappu „Připojit se ke skupině přes odkaz“ s vyplněným odkazem a už vyžádaným náhledem skupiny; připojíte se, jen pokud se tak rozhodnete. Místní nabídka odkazu nabízí „Připojit se ke skupině přes odkaz“ a ponechává „Otevřít odkaz“ pro prohlížeč. Okno teď přijímá odkazy ve tvaru, v jakém je WhatsApp generuje dnes, tedy končící na „?mode=...“, které se dříve odmítaly jako neplatné. V Nastavení > Obecné nová možnost „Nechat Windows otevírat pozvánky do skupin WhatsApp ve WinZappu“, ve výchozím stavu vypnutá, zaregistruje WinZapp pro odkazy „whatsapp:“: když použijete tlačítko pro připojení na stránce pozvánky otevřené v prohlížeči nebo jiném programu, Windows předá pozvánku WinZappu, i když je zavřený (poprvé se Windows mohou zeptat, kterou aplikaci použít). Windows předávají odkazy https přímo jen aplikacím z Microsoft Store, proto cesta vede přes tuto stránku.
+
+- Hromadný přepis vybraných zpráv (issue #469). Podnabídka Hromadné akce má dvě položky, každou s vlastní zkratkou, kterou lze změnit na kartě Klávesové zkratky: „Přepsat vybrané zprávy a zobrazit je dohromady“ (Ctrl+Alt+Shift+T, jako Alt+Shift+T) a „Přepsat vybrané zprávy do jejich řádků“ (Ctrl+Alt+Shift+N, jako Alt+Shift+N). Když je zapnutá možnost nahradit zkratky hromadnými akcemi, Alt+Shift+T a Alt+Shift+N působí také na výběr. WinZapp před začátkem řekne, kolik zpráv se přepíše, přeskočí nebo použije znovu, přepisuje je na pozadí jednu po druhé a ohlašuje „zpráva 3 z 12“, při selhání jedné pokračuje dál a na konci řekne, kolik zpráv bylo přepsáno, přeskočeno a kolik selhalo. Stejná zkratka nebo místní nabídka frontu zruší a místní nabídka zobrazí všechny přepisy dohromady, s odesílatelem, datem a časem, ke zkopírování nebo uložení.
+
+- Místní přepis teď funguje i u videí: zvuk videa se převede na audio a předá se faster-whisper nebo whisper.cpp. Platí pro ně všechny možnosti: Alt+Shift+T, přepis do řádku (Alt+Shift+N), přepisování klávesami Enter a mezerník (Alt+Shift+N pak video přehraje nebo otevře), automatický přepis přijatých videí, mezipaměť pro jednotlivé modely a její vymazání. GIFy se přeskakují a video bez zvuku je jako takové ohlášeno.
+
+- V Nastavení > Místní přepis má mezipaměť přepisů teď vlastní ovládací prvky: obecnou možnost (ve výchozím stavu zapnutou) ukládat přepisy se zprávami, aby se neprováděly znovu, volbu pro každý model (podle obecného nastavení, zapnuto nebo vypnuto) a tlačítko „Vymazat uložené přepisy všech modelů“, které vymaže mezipaměť každého modelu ve všech chatech. Když je mezipaměť pro model vypnutá, jeho nové přepisy se neukládají a objeví se v okně s výsledkem; už uložené zůstanou, dokud je nevymažete.
+
+- V Nastavení > Místní přepis možnost „Automaticky přepisovat přijaté hlasové zprávy a vložit text do řádku zprávy“, ve výchozím stavu vypnutá, přepíše každou došlou hlasovou zprávu místním přepisem a zobrazí text v řádku zprávy, stejně jako přepis do řádku, který provedete ručně. Přepisy běží jeden po druhém, jen u čerstvě došlých zpráv (do 10 minut zvuku) a mimo zamčené chaty. Žádná okna ani ohlášení u každé zprávy; pokud místní přepis není připravený, WinZapp na chvíli přestane a jednou řekne proč (například že není připravený žádný model): pauza se pak tiše opakuje a oznámení se vrátí, až když použijete nastavení nebo když přepis znovu zafunguje. Okamžik, kdy se do volné paměti nevejde žádný model, pauzu nezpůsobí.
+
+- V Nastavení > Místní přepis skupina „Znovu použít stažené soubory z jiné složky“ umožňuje nasměrovat WinZapp na složku s knihovnami CUDA (cublas64_12.dll a cublasLt64_12.dll) a na složku s programy whisper.cpp, které už jste stáhli (tu, která obsahuje složky cpu a cuda), místo toho, aby se všechno stahovalo znovu. Složka se jen čte: nic z ní se nekopíruje, nemění ani nemaže. Knihovny CUDA se musí dát načíst a programy whisper.cpp procházejí stejnými kontrolami jako ty, které WinZapp stahuje sám.
+
+- V Nastavení > Místní přepis možnost „Ponechat model načtený v paměti (faster-whisper)“, ve výchozím stavu vypnutá, vám ušetří čekání na načtení modelu po každé pauze mezi přepisy. Bez ní se načtený model uvolní z paměti 5 minut po posledním přepisu, čímž se paměť počítače (nebo grafické karty) vrátí jiným programům. whisper.cpp spouští pro každý přepis nový proces, takže pro něj tato možnost nic nemění.
+
+- Místní přepis uložený u každé zprávy se teď uchovává pro každý model zvlášť: když v Nastavení změníte model (nebo program), zpráva se přepíše znovu zvoleným modelem a text dřívějšího modelu zůstane uložený pro případ, že se k němu vrátíte. V Nastavení > Místní přepis tlačítko „Vymazat uložené přepisy tohoto modelu“ odstraní ve všech chatech jen to, co přepsal vybraný model.
+
+- Procházení posledních zpráv podle pozice: deset nových příkazů na kartě „Klávesové zkratky“ v Nastavení, jeden pro každou pozici od nejnovější zprávy (1) po desátou (0), přečte danou zprávu nahlas bez přesunu fokusu a dvojí rychlé stisknutí téže klávesy ji zkopíruje. Přicházejí bez přiřazené klávesy, protože Alt+1 až Alt+9 patří hlavnímu oknu: uvolněte je nebo na této kartě zvolte jiné klávesy.
+
+- Aktualizace: zrušení nebo zavření okna s průběhem před zahájením instalace teď aktualizaci bezpečně zastaví. Pokud už instalace začala, WinZapp se zavře, aby ji nechal dokončit. Instalátory už nečekají donekonečna na ukončení WinZappu a probíhající aktualizace se už nehlásí jako jiný otevřený účet.
+
+- Pozvánky do skupin: Nový chat teď nabízí Připojit se ke skupině přes odkaz, s náhledem před připojením a samostatnými výsledky čekající na schválení a nepotvrzeno.
+
+- Skupiny: odkazy pozvánek a QR kódy lze teď zobrazit, zkopírovat, uložit a po potvrzení resetovat. Schválení členů a nepotvrzené výsledky se hlásí přesně; vytváření skupin, odchod z nich a úprava oprávnění se zpracovávají správně.
+
+- Ankety: zvolte Anketa, poslední položku nabídky příloh, a odešlete anketu s otázkou, až 12 možnostmi a možností povolit více odpovědí. Přijaté ankety se už nezobrazují jako nepodporované zprávy: řádek čte nejdřív otázku, pak každou možnost (s jejími hlasy, když je WinZapp obdrží), a Enter otevře okno se stejným seznamem, zaškrtávacími políčky pro hlasování a ukazatelem průběhu u každé možnosti.
+
+- Hlasy v anketě: u ankety s jednou odpovědí se Tabem ze zprávy dostanete k jejím možnostem a zaškrtnutí jedné okamžitě hlasuje. Každá možnost teď také ukazuje svůj podíl hlasů v procentech a okno ankety má tlačítko Zobrazit hlasy (Alt+V), které vypíše, kdo pro co hlasoval.
+
+- Seznam možností ankety: teď se před ním ohlašuje popisek „Možnosti“ a po hlasování se počet hlasů u zaškrtnuté možnosti hned aktualizuje.
+
+- Chyby instalace a aktualizace WPPConnect se teď zobrazují v textovém poli jen pro čtení, s podrobnostmi ke čtení a kopírování. Připravené aktualizace ukazují jedno hlášení o chybě místo zdvojených oznámení.
+
+- Mazání nebo vymazání chatů se může přestat ptát na potvrzení: oba dialogy mají teď zaškrtávací políčko „Už nezobrazovat“, které platí jen spolu s Ano. Když se otázka nezobrazuje, vymazání ponechá zprávy s hvězdičkou. Nastavení > Rozhraní má dvě odpovídající možnosti, kterými potvrzení znovu zapnete.
+
+- Volitelná možnost „Skrýt telefonní čísla odesílatelů bez jména ve zprávách“ v Nastavení > Rozhraní. Když je zapnutá, zprávy od lidí bez jména začínají přímo svým obsahem, v seznamu zpráv i v ohlášeních otevřeného chatu; nepřidává se žádný náhradní popisek odesílatele. Jména a čísla uvnitř obsahu zpráv zůstávají. Ve výchozím stavu je vypnutá.
+
+- Přizpůsobitelné klávesové zkratky: nová karta Klávesové zkratky v Nastavení vypisuje každou zkratku aplikace, včetně globální zkratky pro zobrazení okna. Vyberte jednu, stiskněte Změnit a zadejte novou kombinaci, nebo ji vypněte, případně použijte Obnovit výchozí či Obnovit všechny výchozí. Konflikty se hlásí před použitím a změny se projeví až po Použít nebo OK.
+
+- Připnuté zprávy: tlačítko v každém chatu vypisuje zprávy připnuté ve WhatsAppu, včetně starších zpráv. Stisknutím Enter přejdete na zprávu v historii. Otevření chatu ohlásí počet připnutých zpráv bez přesunu fokusu; každá připnutá zpráva má také čitelnou značku.
+
+- Tlačítko „Profilový obrázek“ (Alt+F) na kartě Přehled v „Informace o chatu“ a „Informace o skupině“. Zobrazí profilový obrázek chatu nebo obrázek skupiny a „Otevřít v externím prohlížeči“ (Alt+A) obrázek otevře ve výchozím programu Windows pro obrázky. Když obrázek není nebo vám ho dotyčný nedovolí vidět, zpráva oznámí, že přístup k tomuto profilovému obrázku není k dispozici.
+
+- Podnabídka „Pravopis“ v místní nabídce pole zprávy nabízí návrhy ze slovníku Windows. Editor si zachovává standardní navigaci čtečky obrazovky i zvuk pravopisné chyby ve WinZappu.
+
+- „Ponechat připnuté chaty v pevném pořadí“ na kartě Rozhraní v Nastavení. Když je zapnuto, nové zprávy připnuté chaty nepřesouvají a jejich pořadí se zachová i po restartu. Ve výchozím stavu je vypnuto; nepřipnuté chaty se při příchodu nových zpráv dál posouvají nahoru.
+
+- Přepis a popis médií pomocí AI. Nová karta „Online AI: přepisy a popisy“ v Nastavení zapíná funkce AI (ve výchozím stavu jsou vypnuté) a přijímá klíč API jednoho nebo více poskytovatelů — Gemini, OpenAI, Claude, Groq a OpenRouter — které se zkoušejí v pořadí, jaké nastavíte, takže když jeden selže nebo mu dojde kvóta, odpoví další. V místní nabídce zprávy nebo pomocí Ctrl+Shift+I „Přepsat pomocí online AI“ změní hlasovou zprávu na text, „Popsat“ popíše fotku nebo video, „Popsat samolepku“ popíše samolepku a „Převést na přístupný text“ změní PDF na prostý čitelný text. Výsledek se otevře v okně s textem a u fotek a videí se v něm můžete ptát na další věci. WinZapp se před odesláním médií poskytovateli zeptá a u zamčených chatů se ptá pokaždé znovu; vaše klíče jsou ve vašem počítači šifrované a odesílají se jen poskytovateli, kterému patří. Dokud poskytovatel pracuje, hraje čekací zvuk a odpovědi lze automaticky číst nahlas. Text se řídí jazykem aplikace.
+
+- Místní přepis hlasových a zvukových zpráv. „Přepsat zprávu místně pomocí Whisperu“ v místní nabídce hlasové nebo zvukové zprávy, nebo pomocí Alt+Shift+T, změní zvuk na text přímo ve vašem počítači pomocí Whisperu: nic se nikam neodesílá. Text se otevře v okně, kde ho lze zkopírovat, uložit nebo vložit do zprávy, a uchovává se se zprávou, šifrovaný stejně jako ona; potom Alt+Shift+T znovu zobrazí uložený přepis a místní nabídka nabízí „Zobrazit přepis“, „Přepsat znovu“ a „Smazat přepis“. Všechno se nastavuje na nové kartě „Místní přepis“ v Nastavení. Jsou dvě součásti přepisu: faster-whisper, výchozí, který je součástí WinZappu, a whisper.cpp, volitelný program, který karta nainstaluje ve verzi pro procesor nebo pro grafickou kartu NVIDIA. whisper.cpp je experimentální: zatím nebyl vyzkoušen s konečným balíčkem vydání, takže podporovanou součástí je faster-whisper. faster-whisper může používat i grafickou kartu NVIDIA, jakmile na stejné kartě nainstalujete „Knihovny CUDA“. Modely se stahují, jen když o to požádáte, ve všech velikostech od tiny po large-v3 a large-v3-turbo a pro whisper.cpp také v menších 8bitových a 5bitových verzích a některé ve větší 32bitové verzi s plnou přesností. Seznam obsahuje také modely, které rozumějí jen jednomu jazyku, označené jako takové: jen anglické a modely třetích stran pro švédštinu, hebrejštinu, jidiš a japonštinu. „Kde spouštět přepis“ a „Přesnost výpočtu“ u faster-whisper zůstávají na Automaticky, nebo je můžete zvolit sami. Model, který jste už stáhli do jiné složky, lze použít přes „Modely v jiných složkách“ bez kopírování a složku modelů lze přesunout jinam, včetně modelů. Hlasový filtr brání Whisperu vymýšlet si text v tichu na konci zprávy; když ho nejde použít, WinZapp vám to řekne. Nenahrazuje to „Přepsat pomocí online AI“: jsou to dva různé příkazy a zvuk poskytovateli odesílá jen ten s online AI. Když je zapnutá možnost „Stahovat aktualizace a soubory pro přepis na pozadí“ (Nastavení > Obecné), stahování z této karty — modely, whisper.cpp a knihovny CUDA — běží také bez okna s průběhem a WinZapp řekne, kdy každé skončí. V seznamu modelů Ctrl+mezerník model označí (mezerník označuje dál, dokud jsou nějaké označené, a Esc zruší označení všech, podle stejných dvou možností jako u seznamů chatů a zpráv) a Stáhnout pak stáhne všechny označené modely jeden po druhém. Stahování běžící na pozadí lze zastavit pomocí „Zrušit stahování na pozadí“. Alt+Shift+N vloží přepis do vlastního řádku zprávy („…, délka: 0:12, přepis: …“) a přečte ho nahlas, bez okna. Nová možnost „Enter a mezerník na hlasové zprávě ji přepíšou do jejího řádku…“ v Nastavení > Rozhraní to vymění s přehráváním: když je zapnutá, Enter a mezerník přepisují a Alt+Shift+N přehrává nebo pozastavuje; když je vypnutá, jako vždy, Enter a mezerník přehrávají a Alt+Shift+N přepisuje do řádku.
+
+- Popis videí a statusů pomocí AI. Video se teď popisuje z jediného snímku, který se z něj vezme, takže jeho zvuk se poskytovateli nikdy neposílá, a tlačítko „Popsat“ i Ctrl+Shift+I fungují také tehdy, když se video otevře v samostatném okně. Na kartě Status (Alt+5) tlačítko „Popsat“ hned za „Uložit jako...“ popisuje fotky a video statusy, jak v samostatném prohlížeči, tak v přehrávači uvnitř karty.
+
+- Když někdo zareaguje na vaši zprávu, přehraje se samostatný zvuk. Jeho soubor změníte nebo ho vypnete v Nastavení > Zvuky událostí.
+
+- Vlastní seznamy WhatsAppu: obnovení a filtrování podle vašich seznamů, vytvoření nebo přejmenování seznamu a přidávání či odebírání vybraných chatů. Úprava seznamů závisí na podpoře účtu WhatsApp. Zamčené a místně nedostupné chaty jsou z výběru vyloučené; ostatní členství zůstávají beze změny. Neověřené změny se hlásí bez automatických opakování. Když úprava není dostupná, správce vysvětlí, zda ji WhatsApp vypnul, tato verze ji nepodporuje, nebo selhala kontrola podpory.
+
+- Kontakty synchronizované s telefonem: když přidáváte kontakt (v „Informace o chatu“, v „Nový chat“ nebo ze zprávy s kontaktem), jsou teď dvě karty, „Místní kontakt WinZappu“ (jen ve WinZappu) a „Kontakt synchronizovaný s telefonem“, který uloží jméno do WhatsAppu i do adresáře telefonu. Synchronizovaná karta se otevře jako výchozí, číslo, které už v adresáři telefonu je, ukáže jen tuto kartu a smazání synchronizovaného kontaktu ho odstraní také z WhatsAppu a z telefonu
+
+- Nová zkratka Alt+Shift+P v seznamu zpráv: skok na předchozí zprávu, která vám odpovídá, jako Alt+Shift+M pro zmínky. Opakované stisknutí vrací zpět přes ně a na konci se vrátí k nejnovější. Je také uvedena v „Klávesové zkratky“ (F1). Alt+Shift+J a Alt+Shift+O dělají totéž dopředu: další zmínka a další odpověď vám.
+
+- „Píše“ v seznamu zpráv: když osoba v otevřeném chatu (nebo ve skupině účastník) píše nebo nahrává zvuk, na konci seznamu zpráv se objeví dočasný poslední řádek, například „Ana píše...“. Zmizí, když přestane nebo když dorazí její zpráva. Nikdy sám od sebe nepřesune fokus (jen pokud jste na řádku, když zmizí, přesune vás na poslední zprávu) a sám se nečte nahlas, takže ohlášení psaní zůstává přesně takové, jaké bylo. Není to zpráva: nemá místní nabídku ani akce. Ve výchozím stavu je vypnuto; zapnete ho zaškrtnutím „Jako poslední řádek seznamu zpráv zobrazovat, kdo píše nebo nahrává zvuk“ na kartě Rozhraní v Nastavení
+
+- Emotikony se při psaní mění na emoji, jako ve WhatsApp Web: „:)“ se změní na 🙂, „:D“ na 😃, „<3“ na ❤️ a tak dále, když za nimi napíšete mezeru nebo interpunkci, nebo zprávu odešlete hned po nich. Převádí se jen emotikona stojící samostatně, nikdy ta uvnitř odkazu, slova nebo `kódu`. Stisknutí Backspace hned po převodu vrátí to, co jste napsali. Lze to vypnout v Nastavení, na kartě „Obecné“, „Během psaní převádět emotikony jako :D na emoji“
+
+- Průběh stahování v seznamu zpráv: když se stahuje dokument, jeho zpráva čte například „35 % (13,8 MB z 39,4 MB)“ a po dokončení stahování se vrátí k názvu a velikosti souboru.
+
+- „Informace o zprávě“ ukazují, co ví samotný WhatsApp. U zprávy, kterou jste odeslali, se okno (Alt+Shift+D) teď ptá WhatsAppu, kdy byla doručena, přečtena a přehrána, takže se objeví i potvrzení, která dorazila, když byl WinZapp zavřený, každé s úplným datem a časem. Ve skupině vypíše, kdo ji dostal a kdo ji přečetl, podle jmen, například „Přečteno (2/9): Ana, Bia“.
+
+- Informace o osobním chatu teď vypisují také profilové jméno, které si kontakt zvolil, ověřené jméno firmy a zda jde o firemní účet. Jméno, které jen opakuje už zobrazené, se vynechá.
+
+- Zkratky filtru chatů: Alt+Shift+F přejde na přepínače filtru chatů, které to teď ohlašují, a Alt+Shift+A, Alt+Shift+U, Alt+Shift+G a Alt+Shift+I vyberou přímo ze seznamu chatů Všechny, Nepřečtené, Skupiny a Jednotlivci. Možnosti seznamů WhatsAppu a „Spravovat seznamy WhatsAppu“ jsou teď před filtry chatů. Všechny jsou v nápovědě ke zkratkám na F1.
+
+- Informace o osobním chatu mají novou kartu „Společné skupiny“, která vypisuje skupiny, ve kterých jste vy i kontakt. Stisknutím Enter na skupině ji otevřete. Pokud WhatsApp neodpoví, karta to řekne, místo aby zůstala prázdná.
+
+- WinZapp se otevírá rychleji. Když je váš účet už připojený, hlavní okno a vaše chaty se objeví hned, zatímco se WPPConnect spouští a WhatsApp připojuje na pozadí, místo až po okně „Spouští se WPPConnect, čekejte prosím...“. Zprávy, které mezitím odešlete, počkají a odejdou, jakmile je WhatsApp připojený. První spuštění a účet, který se ještě musí spárovat, ukážou toto okno jako dřív. Titulek okna říká „spouští se WPPConnect...“, dokud není připraven. Totéž platí pro aktualizace WPPConnect a vynucené přeinstalace: žádné okno vám nepřekáží.
+
+- macOS: sestavení vydání se teď aktualizují přes standardní okna Sparkle 2, která VoiceOver čte dobře. „Zkontrolovat aktualizace“ (v nabídce WinZapp pod O programu WinZapp a v Nápovědě), automatická kontrola každé 3 hodiny a „Hledat alfa aktualizace“ otevřou Sparkle. Když je zapnutá automatická kontrola, aktualizace se stáhne na pozadí a nainstaluje se při ukončení WinZappu, jako v jiných aplikacích pro Mac; dokud WinZapp zůstává otevřený, Sparkle při další kontrole nabídne „Nainstalovat a znovu spustit“ a aktualizace se oznámí hlasem i oznámením. Okno aktualizace říká, co se změnilo od verze, kterou používáte, jako „Co je nového?“ ve Windows, a u alfy vypíše pull requesty každé alfy od vaší. Před nabídnutím nebo stažením vydání WinZapp zkontroluje, že značka vydání existuje v oficiálním repozitáři, ukazuje na deklarovaný commit a je novější než verze, kterou používáte; pokud cokoli z toho selže nebo GitHub není dostupný, aktualizace se nenabídne a když jste kontrolu spustili sami, zobrazí se důvod. Vaše ostatní účty se před instalací aktualizace zavřou a potom se znovu otevřou. Zámky účtů, které zůstaly po dřívějším ukončení, už na Macu neblokují aktualizace ani spuštění.
+
+- Mluvený průběh synchronizace a stahování médií: během synchronizace (úplné při prvním spárování nebo na F5 a také aktualizace změněných chatů při otevření WinZappu) a stahování médií, které po ní následuje, WinZapp zhruba každých 5 sekund ukazuje v titulku okna a říká nahlas, jak daleko je: „Synchronizace chatů: 12 z 80“ a „Stahování médií: zpracováno 30 ze 120 (staženo 8)“. Dřív se mezi ohlášením začátku a konce nic neozývalo a dlouhá synchronizace působila zaseknutě. „Zpracováno“ počítá i média, která stahovat nebylo třeba (například už jsou v počítači), a celkový počet zahrnuje jen média, jejichž stahování vaše nastavení Úložiště stále dovoluje, ne celou historii. Průběh se řídí možností „Ohlašovat synchronizaci, stahování médií a automatický režim offline“ v Nastavení > Obecné a nehlásí se, když se WinZapp spouští na pozadí nebo během hlasového hovoru; automatická kontrola, která běží každou minutu, zůstává tichá. V Nastavení > Mluvený obsah políčka „Každých pár sekund ohlašovat průběh synchronizace chatů“ a „Každých pár sekund ohlašovat průběh stahování médií“, ve výchozím stavu zaškrtnutá, vypínají každé z těchto ohlášení zvlášť; titulek okna dál čísla ukazuje.
+
+- Nové okno Soubor > Nastavení WhatsAppu s kartou Soukromí pro soukromí vašeho účtu WhatsApp, použité přímo na WhatsAppu: naposledy online, kdo vidí, kdy jste online, O mně, profilová fotka, potvrzení o přečtení, kdo vás může přidat do skupin a kdo vidí váš status (moje kontakty, moje kontakty kromě... nebo sdílet jen s...). Lidé pro status se vybírají z vašich synchronizovaných kontaktů v seznamu, který lze prohledávat, a každý se zaškrtává mezerníkem. Okno načte aktuální hodnoty z WhatsAppu, odešle jen to, co jste změnili, a pak to přečte zpět a řekne, která nastavení WhatsApp nepotvrdil.
+
+- Totéž okno Soubor > Nastavení WhatsAppu má také kartu Profil, kde můžete změnit zobrazované jméno, text O mně a profilovou fotku svého účtu WhatsApp, aniž byste vzali do ruky telefon. Karta se otevře s již zobrazeným vaším současným jménem a textem O mně a informací, zda máte fotku; pole ponechané prázdné nebo nezměněné zůstane na WhatsAppu, jak je, každé se ukládá samostatně (to, které WhatsApp odmítne, ostatní nezastaví a okno vypíše, která selhala) a fotka se vybírá ze souboru JPG nebo PNG. Okno se otevře odkudkoli pomocí Ctrl+Shift+čárka (klávesa Nastavení plus Shift), kterou lze změnit na kartě Klávesové zkratky.
+
+- Informace o osobním chatu teď ukazují, zda jsou jeho oznámení ztlumená (a do kdy) a, když to WhatsApp hlásí, časovač mizejících zpráv.
+
+- Nápověda > „Návod k použití“ otevře ve výchozím prohlížeči úplného průvodce používáním programu ve zvoleném jazyce: kde je která funkce, zkratky a co říká čtečka obrazovky. Má vyhledávání a nabídku sekcí a tabulky zkratek se berou přímo z programu.
+
+- Úklid médií: Nastavení > Úložiště > „Úklid médií“ uvolňuje místo na disku smazáním stažených mediálních souborů v chatech, které zvolíte; zprávy zůstanou. Vyberete chaty, typy médií a minimální velikost, „Shromáždit údaje“ ukáže, kolik souborů a MB odpovídá, aniž by cokoli smazalo, a „Provést úklid“ požádá o potvrzení a smaže přesně to, co bylo ukázáno. Soubory, které jste uložili pomocí Uložit jako, a média neodeslaných zpráv se nikdy nedotknou a vyčištěné soubory se automatickým stahováním ani synchronizací znovu nestahují, dokud se neodhlásíte nebo znovu nespárujete.
+
+- Online přepis a popis v řádku zprávy, automatický: okno s výsledkem AI má „Vložit přepis do řádku zprávy“ (hlasové zprávy) a „Vložit popis do řádku zprávy“ (obrázky, samolepky a videa). V Nastavení > Online AI: přepisy a popisy dvě nové možnosti, obě ve výchozím stavu vypnuté, automaticky přepisují přijaté hlasové zprávy a popisují přijaté obrázky, samolepky a videa pomocí online poskytovatelů, bez okna nebo zvuku u každé zprávy; zapnutí jedné žádá o obvyklý souhlas a vypne místní automatický přepis, a naopak. Okno s údaji o chatu každého chatu má políčka „přepisovat“ a „popisovat“ (platí také pro místní automatický přepis) s volbou mezi „Všechny chaty kromě těch, které vypnu“ a „Jen chaty, které zapnu“. Abyste ochránili svou kvótu API, můžete zvolit, jak stará přijatá zpráva se ještě zpracuje (5 minut, 15, 30 nebo 1 hodina) a nastavit denní strop automatických online požadavků (ve výchozím stavu 50, 0 znamená bez omezení); když každý poskytovatel odmítá z důvodu, který se opakuje, například kvóta nebo klíč, automatická fronta se na hodinu pozastaví a jednou to oznámí.
+
+- Chaty a zprávy od kontaktů, které jste neuložili, teď před jménem zobrazují vlnovku (~), jako WhatsApp. Vypnete to v Nastavení > Rozhraní pomocí „Jména neuložených kontaktů v chatech a zprávách uvozovat vlnovkou (~)“.
+
+- Nový nebo prázdný osobní chat teď rozšiřuje řádek „žádné zprávy“ o upozornění, že zprávy a hovory jsou end-to-end šifrované, a pokud má chat časovač mizejících zpráv, o jeho délku. Informace o chatu také uvádějí šifrování.
+
+- Pole popisku příloh teď přijímá víc řádků, jako WhatsApp Desktop: Enter dál odešle přílohu s popiskem a Shift+Enter nebo Ctrl+Enter začnou nový řádek, jako v poli zprávy.
+
+- Odebrání účtu teď odebere všechno, co mu patří: kromě jeho zpráv a nastavení se smaže i profil prohlížeče, který drží jeho přihlášení k WhatsAppu, a zálohy tohoto profilu, a cokoli, co se nepodařilo odstranit, se dokončí při dalším spuštění WinZappu. Když je účet jediný, můžete ho nyní odebrat v Účty > Spravovat účty: WinZapp požádá o potvrzení, zavře se a další spuštění je první spuštění.
+
+- Nastavení > Rozhraní: nová možnost „Automaticky přehrávat hlasové zprávy za sebou“, ve výchozím stavu zapnutá, určuje, zda další hlasová zpráva začne sama, když jedna skončí. Vypněte ji, aby každá hlasová zpráva skončila sama. Možnost „Při přehrávání zvuků za sebou automaticky přesunout fokus na další zvuk“ dál řídí jen to, zda za zvukem sleduje fokus klávesnice.
+
+OPRAVY
+
+- Opravena chyba „chat nenalezen“ při odesílání zpráv nebo příloh do existující konverzace, kterou už WhatsApp načetl.
+
+- Přijetí souboru ho už nestahuje do oznámení o zprávě kvůli nepoužívanému nastavení webhooku. Aktualizace průběhu nahrávání a stahování teď uchovávají jen nejnovější čekající hodnotu, takže se při rychlých přenosech nehromadí aktualizace obrazovky.
+
+- Opraveno opakované synchronizování konverzací, když byl seznam chatů WhatsAppu dostupný, ale nešlo ho přenést na místní server. Existující konverzace se zachovají a seznam se může dosynchronizovat.
+
+- Odesílání hlasových zpráv a dokumentů selhávalo s chybou „Cannot read properties of undefined (reading 'prepRawMedia')“ na sestavení WhatsApp Web vydaném 15. října, které tuto funkci přesunulo. WinZapp teď dodává odpovídající verzi své knihovny WhatsApp Web (WA-JS 4.7.1). Pokud odesílání po aktualizaci stále selhává, přeinstalujte WPPConnect z okna aktualizace.
+
+- macOS: v seznamech chatů a zpráv už VoiceOver neztrácí své místo, když se řádek změní, například když se změní počet nepřečtených, někdo začne nahrávat zvuk nebo dorazí nová zpráva. Otevření chatu s VoiceOver teď funguje hned a pokaždé, místo aby někdy selhalo nebo zareagovalo až po prodlevě, a VoiceOver se pak přesune do pole zprávy; oznámení, například to o připnutých zprávách, se čtou až po poli, místo aby ho přerušila.
+
+- macOS: zkratky s Command teď dělají na každé obrazovce totéž. Podtržené písmeno tlačítka dříve převzalo Command a toto písmeno: když bylo zobrazeno „Číst dál“, Command-R stisklo ho místo nahrávání hlasové zprávy, a jiná tlačítka takto převzala další zkratky. Podtržené písmeno tlačítka se teď stiskne pomocí Command-Option a písmena, což je podoba Alt a písmena ve Windows, a zkratka WinZappu na stejných klávesách má stále přednost, jako ve Windows.
+
+- Tlačítka pro nahrávání v druhém režimu (stereo nebo mono) a pro nahrávání se zvukem počítače oznamovala čtečce obrazovky zkratku Ctrl+R. Teď oznamují svou vlastní, Ctrl+Shift+G a Ctrl+Shift+H, nebo klávesy, které jste jim přiřadili.
+
+- Okna Informace o skupině, Informace o chatu, Pozvánka do skupiny a Připojit se ke skupině přes odkaz mají teď přístupovou klávesu (Alt+písmeno) na každém tlačítku a na každém popisku pole nebo seznamu. Dřív ji neměla tlačítka v Informace o skupině, některá v Informace o chatu a žádný ovládací prvek pozvánky. Tlačítko, které zavírá okno pozvánky a bylo zobrazeno anglicky, teď následuje jazyk WinZappu.
+
+- Zprávy odeslané při přehrávání nebo pozastavení řady hlasových zpráv neukazovaly v seznamu žádný stav („Odesláno“, „Doručeno“ ani „Přečteno“), dokud řada neskončila, přestože Informace o zprávě (Alt+Shift+D) už ukazovaly správný. Teď během řady čeká jen řádek, který má fokus, aby ho čtečka obrazovky nečetla přes zvuk; každý další řádek se aktualizuje hned a ten, který čekal, se aktualizuje, když z něj fokus odejde, když se přehrávání pozastaví nebo když řada skončí.
+
+- Aktualizace: „Zkontrolovat aktualizace“ v nabídce Nápověda teď řekne, když WinZapp nemohl kontaktovat server aktualizací, místo aby neřekl nic.
+
+- Odpovědi: když se původní zpráva před odesláním nenajde, WinZapp ohlásí chybějící citaci a ponechá váš text k úpravě z nabídky zprávy. Neodešle tiše bez citace ani nehlásí ztrátu připojení. Nejisté odeslání se stále automaticky neopakuje.
+
+- Synchronizace: přehrané zprávy historie si zachovávají své chronologické místo, místo aby se objevovaly jako nové příchozí. Dočasná selhání při kontrole alternativní adresy chatu zůstávají ve frontě k opakování.
+
+- Přeposlání už neotevírá okno, když se podařilo. „Zpráva přeposlána.“ (nebo kolik zpráv bylo přeposláno) teď říká čtečka obrazovky, bez okna k zavření a bez přerušení toho, co se čte; funguje i když je WinZapp v oznamovací oblasti.
+
+- Synchronizace a doplňování historie chatů se teď ptají WhatsApp Webu na zprávy nejvýš dvou chatů najednou místo až šesti, což při první synchronizaci udržuje nízké využití procesoru a paměti na malých počítačích a serverech, aniž by to bylo znatelně pomalejší. Otevření chatu, rolování nahoru a opětovná synchronizace konverzace zpomalené nejsou.
+
+- Aktualizátor teď po sobě uklízí: když je aktualizace nainstalována, smaže složku, do které se rozbalila v dočasné složce, a při dalším spuštění WinZappu odstraní také to, co tam zanechaly dřívější aktualizace, neúspěšné instalace a přerušená stahování, což se mohlo nasčítat až na úplnou kopii každé verze, kterou jste kdy nainstalovali.
+
+- Ctrl+Shift+V (hlasový hovor) a Ctrl+Alt+Shift+V (videohovor) teď fungují i tehdy, když má fokus pole zprávy.
+
+- Odeslání zprávy sobě už neselhává s „nešlo potvrdit odeslání“ na účtech, jejichž vlastní adresa měla příponu zařízení.
+
+- Když chat otevřete nebo přečtete ve WinZappu, oznámení o jeho nové zprávě se odstraní z oznamovací oblasti, místo aby tam zůstalo.
+
+- Po probuzení počítače ze spánku se nové zprávy načítají spolehlivě: otevřená konverzace a nedávné chaty se zkontrolují znovu, i když seznam chatů WhatsAppu vypadá nezměněný, a aktualizace chatů propojených pomocí ID propojeného zařízení se už neignorují
+
+- Zmínky: osoba zmíněná jménem vedle @all si ponechá svůj odkaz ve zmínkách zprávy a zmínka o vás v oznámení a v náhledu seznamu chatů používá slovo zvolené v „Jak mám být oslovován?“ místo pevného slova
+
+- Nastavení, karta „Rozhraní“: karta se teď posouvá a skupiny možností na jejím konci se zase čtou na správném místě. Na menších obrazovkách čtečka obrazovky ohlašovala „Pozice, na které ohlašovat vybrané položky“ na zaškrtávacím políčku za ní, a ne na přepínačích samotné skupiny
+
+- Média AI: reset všech klíčů vymaže i zapamatovaný souhlas s odesíláním, i když se před použitím zadá nový klíč. Dlouhé přepisy a text z PDF teď hlásí chybu překročení limitu textu, místo aby tiše ztrácely svůj konec; pro tento limit se automaticky nezkouší jiný poskytovatel.
+
+- Tlačítko „Popsat“ u zpráv s médii. U fotky, samolepky nebo videa (a také u zvuku a PDF, když jsou funkce AI zapnuté) se hned za „Uložit jako...“ objeví tlačítko dosažitelné klávesou Tab, které dělá totéž jako zkratka Ctrl+Shift+I; v místní nabídce je položka nyní mezi ostatními akcemi médií a také ukazuje Ctrl+Shift+I. Tlačítko a položka se zobrazují jen u zpráv, které lze popsat.
+
+- Model „Automaticky (doporučeno)“ v okně každého poskytovatele AI (Online AI: přepisy a popisy). Políčko, ve výchozím stavu zaškrtnuté u poskytovatelů, kde jste model nevybrali, způsobí, že WinZapp vždy používá model, který doporučuje a který se řídí aktualizacemi; zrušte zaškrtnutí, abyste vybrali nebo zadali pevný model.
+
+- Zvukové soubory odeslané jako příloha: soubor WAV nebo OGG Vorbis ve stereu nebo prostorovém zvuku (5.1, 7.1) teď dorazí se všemi kanály, jako běžný zvuk, a zachová si vzorkovací frekvenci až do 48 kHz (vyšší se odešle na 48 kHz). Dřív dorazil v monu a vypadal jako hlasová zpráva. Soubor s více než 8 kanály, které AAC nepřenese, se místo toho odešle beze změny jako dokument.
+
+- Aktualizace WinZappu už nevrací zpět aktualizaci WPPConnect. Po aktualizaci WPPConnect na novější verzi, než s jakou WinZapp přichází (z oznámení o aktualizaci nebo pomocí „Vynutit přeinstalaci WPPConnect“ v nabídce Nápověda), další aktualizace WinZappu ho vrátila na starou verzi a stejná aktualizace WPPConnect se nabízela znovu
+
+- Status: „To se mi líbí ❤️“ zase funguje. Po změně ve WhatsApp Web selhávalo označení statusu kontaktu jako oblíbeného s hlášením „Reakci na tento status nešlo odeslat.“
+
+- „Použít vlastní API (vzdálený server)“: WinZapp už neříká „Profil prohlížeče používaný k připojení k WhatsAppu je poškozený a není uložena žádná kopie k obnovení“ o profilu, který je v pořádku. Tento profil leží na serveru a WinZapp ho hledal v tomto počítači, nic nenašel a usoudil, že je poškozený. S vlastním API teď WinZapp ponechává profil a jeho zálohy serveru a při zavření už nezastavuje WPPConnect v tomto počítači, který nespustil.
+
+- Účty s mnoha chaty, jejichž WhatsApp Web se načítá o něco déle než 30 sekund, se teď připojí. WinZapp přestal čekat přesně po 30 sekundách, takže stejný účet selhal pokaždé stejně při každém spuštění.
+
+- Aktualizace WPPConnect: předchozí verze se uchovává, dokud nová nenastartuje a neodpoví, a když neodpoví, obnoví se. Aktualizace se odmítne ještě před zastavením čehokoli, když není dost místa na disku pro obě verze, a přeinstalace znovu použije už stažený Chrome.
+
+- Naposledy online v otevřeném chatu se teď udržuje aktuální. Tlačítko konverzace, Alt+T a údaje o kontaktu ukazují stejné informace a stará odpověď už nemůže přepsat novější aktualizaci online nebo naposledy online.
+
+- Naposledy online v otevřeném chatu teď také kontroluje známý alternativní identifikátor kontaktu, když první odpověď stále čeká, takže Alt+T a tlačítko statusu už nehlásí nedostupné informace, když údaje existují pod jiným identifikátorem.
+
+- Obnova připojení a synchronizace zpráv už nezaměňují starou relaci nebo kolo synchronizace s aktuálním. Pozdní odpovědi od připojení, seznamu chatů nebo historie zpráv se zahazují, pomalá kontrola připojení se už nepovažuje za probuzení počítače ze spánku a nová synchronizace už nenechá čekající historii bez pracovníka. Tím se předchází zbytečným přechodům do „offline“ a neúplné historii zpráv.
+
+- Označení chatu jako přečteného se teď znovu dostane do telefonu, když je chat znám pod telefonním číslem i pod ID propojeného zařízení, a přečtení, které selže, se zopakuje při příštím otevření chatu, takže chat po přečtení ve WinZappu už nezůstává v telefonu nepřečtený.
+
+- WinZapp se teď správně zavře, místo aby nechal okno, které se nikdy nepřipojí, když se okno „Připojit k WinZappu“ zavře bez spárování poté, co se při spuštění otevřelo hlavní okno, nebo když v tomto okamžiku chybí token relace. V tom druhém případě se hlášení „Nepodařilo se získat token uživatele.“ stále zobrazí jako první. Hlavní okno dříve zůstalo otevřené, bez připojení k WhatsAppu a bez jakéhokoli upozornění.
+
+- Aktualizace WinZappu už nerozbíjí npm lidem, kteří ho používají i mimo WinZapp. Když je WinZapp ve složce, která ke své aktualizaci potřebuje oprávnění správce, po aktualizaci se už znovu nespustí jako správce (pokud už jako správce neběžel) a npm WinZappu má vlastní mezipaměť místo sdílení té vaší. Aktualizace také už nezavírá jiné programy, které používají síťové porty blízké těm WinZappu, například databázi PostgreSQL.
+
+- Aktualizace WPPConnect Server už neselhává s chybou npm „ETARGET“, když je uložený seznam balíčků npm starší než verze, které server potřebuje. WinZapp teď požádá npm o kontrolu online a zkusí to znovu.
+
+- Když se aktualizace nebo stahování Node zrušily ve stejném okamžiku, kdy skončily, mohl WinZapp ukázat chybu „Attempt to exit a non-running event loop“. Pozdní dokončení se teď ignorují.
+
+- Dialog přeposlání: stisknutí šipky dolů v poli hledání se teď přesune na první výsledek a dá fokus seznamu, jako při hledání v konverzacích.
+
+- Výběr země pro párování podle telefonního čísla teď vypisuje každou zemi a území, které WhatsApp podporuje (chyběly mimo jiné Nizozemsko, Keňa, Bělorusko a Severní Makedonie) a názvy zemí se teď zobrazují ve zvoleném jazyce i pro polštinu, turečtinu a rumunštinu.
+
+- Ověřené firemní účty WhatsApp (banky, platební aplikace, dodavatelé služeb), které jste si neuložili jako kontakty, ukazovaly v seznamu chatů jen své telefonní číslo. Teď ukazují ověřené jméno firmy, jako ve WhatsAppu. Jméno uložené ve vašich kontaktech má stále přednost.
+
+- WPPConnect Server aktualizován na 2.10.55. Kromě oprav z upstreamu pro požadavky, na které se odpovídalo dvakrát, se odeslání, když WhatsApp Web nemohl vyhledat číslo (například při opětovném načítání stránky), teď zkusí znovu, místo aby se mylně hlásilo, že číslo neexistuje. Stejný příjemce v jednom požadavku se také vyhledá jen jednou. Pokud WinZapp při spuštění nabídne aktualizaci WPPConnect, přijměte ji, abyste nainstalovali novou verzi.
+
+- Odhlášení z relace, která zůstala nedokončená (například účet, který nikdy nedokončil párování), teď dostane odpověď, místo aby tiše selhalo.
+
+- Stažené soubory, jejichž velikost je násobkem 16 bajtů (například APK), už nekončí 16 bajty navíc. Android je odmítal instalovat s hlášením „problem parsing the package“; teď je uložený soubor totožný s originálem.
+
+- macOS: instalace aktualizace a první spuštění po ní jsou mnohem rychlejší. Aplikace má mnohem méně souborů k rozbalení (asi 24 000 místo 61 000), její server se na místo dostane za zlomek sekundy místo několika sekund, předchozí kopie se maže na pozadí a prohlížeč, ve kterém WhatsApp běží (asi 190 MB), se zachovává místo toho, aby se po každé aktualizaci stahoval znovu.
+
+- Náhledy odkazů už v popisu neukazují nezpracované kódy HTML, například &amp; nebo &eacute;. Když se náhled odesílá z WinZappu a když se čte, tyto kódy se teď změní na skutečné znaky.
+
+- Potlačení ozvěny v hlasových a videohovorech teď funguje u hovorů, které přijmete. Reproduktor hrál od zazvonění hovoru, takže potlačovač porovnával váš mikrofon se zvukem z doby před jeho otevřením a ozvěnu nikdy nenašel: druhá osoba dál slyšela vlastní hlas, i když byla možnost zapnutá. Reference teď začíná, když se mikrofon otevře.
+
+- WPPConnect Server aktualizován na 2.10.58. Upstream teď odmítá spustit relaci, dokud se relace zálohují nebo obnovují, ukládá soubor tokenu každé relace atomicky, takže pád ho už nemůže nechat napůl zapsaný, a znovu používá zkontrolovaný přístupový token minutu, místo aby ho kontroloval při každém požadavku. Pokud WinZapp při spuštění nabídne aktualizaci WPPConnect, přijměte ji, abyste nainstalovali novou verzi.
+
+- Aktualizace WPPConnect Server se už nenavrhují samy od sebe. WinZapp dřív hledal novější vydání upstreamu a nabízel ho, ale jeho opravy se do každého vydání přenášejí ručně, takže aktualizace mohla skončit na verzi, kterou zatím nepodporuje. Teď WinZapp nabízí jen verzi, se kterou byl vyzkoušen, nebo takovou, kterou tým WinZappu zkontroloval proti vaší verzi WinZappu, obvykle aktualizaci, která přináší jen bezpečnostní opravy knihoven, které server používá; ta se doporučuje a můžete ji odmítnout. Aktualizace, která mění samotný server, počká na verzi WinZappu, která ji podporuje. Nápověda > Vynutit přeinstalaci WPPConnect také používá nejnovější z těchto verzí a nová instalace používá tu, se kterou byl tento WinZapp vyzkoušen.
+
+V2.0.2.0
+
+Toto je další udržovací vydání stabilní verze. Mění jen to, jak WinZapp spolupracuje se serverem WPPConnect, tedy programem, který WinZapp propojuje s WhatsAppem: podporuje nejnovější verzi serveru a nově instaluje jen verze, o kterých ví, že fungují.
+
+OPRAVY
+
+Je podporován server WPPConnect 2.10.58. Server nyní odmítne spustit relaci, dokud probíhá zálohování nebo obnova relací, ukládá soubor s tokenem každé relace vcelku, takže ho pád nemůže zanechat napůl zapsaný, a ověřený přístupový token znovu používá po dobu jedné minuty místo ověřování při každém požadavku. Pokud vám WinZapp při spuštění nabídne aktualizaci WPPConnect, přijměte ji a nová verze se nainstaluje.
+
+WinZapp už aktualizace serveru WPPConnect nenavrhuje sám od sebe. Dříve vyhledal nejnovější verzi původního projektu a nabídl ji, jenže opravy se do jednotlivých verzí přenášejí ručně, takže aktualizace mohla skončit na verzi, kterou ještě nepodporuje. Nově WinZapp instaluje a nabízí jen verzi, se kterou byl otestován. Stejnou verzi používá i nová instalace a příkaz Nápověda > Vynutit přeinstalaci WPPConnect.
+
+Bezpečné aktualizace serveru WPPConnect nyní přicházejí, aniž byste museli čekat na novou verzi WinZappu. Když tým WinZappu ověří, že novější verze serveru s vaším WinZappem funguje, obvykle jde o aktualizaci, která jen přináší bezpečnostní opravy knihoven používaných serverem, WinZapp ji nabídne jako doporučenou aktualizaci a můžete ji odmítnout. Příkaz Nápověda > Vynutit přeinstalaci WPPConnect používá také nejnovější z těchto verzí.
+
+Aktualizace WinZappu už nevrací server WPPConnect na starší verzi, než jakou jste už nainstalovali, například na doporučenou, takže se stejná aktualizace serveru nenabízí znovu.
+
+V2.0.1.0
+
+Toto je udržovací vydání stabilní verze. Aktualizuje pouze knihovny WPPConnect, které WinZapp používá ke komunikaci s WhatsAppem, poté co změna ve WhatsApp Web rozbila odesílání hlasových zpráv a dokumentů.
+
+OPRAVY
+
+Odesílání hlasových zpráv a dokumentů znovu funguje. WhatsApp Web se změnil tak, že tato odesílání selhávala; WinZapp nyní používá aktualizované knihovny WPPConnect (WPPConnect 2.3.5 a WA-JS 4.7.1), které si s tím poradí.
+
+Je podporován server WPPConnect 2.10.55. Instalace nebo aktualizace na nejnovější server už nekončí chybou „npm run build failed“ a server se nyní spouští s aktuálním nastavením.
+
+Propojení účtu už nenechává běžet zastaralou smyčku QR kódů, když se párování zruší, a stránka WhatsApp Web, která se nikdy úplně nenačte, se nyní po 60 sekundách vzdá, místo aby WinZapp nechala čekat.
+
+Pokud jste používali předchozí verzi a hlasové zprávy po aktualizaci stále selhávají, WinZapp vám při spuštění nabídne přeinstalaci WPPConnect; jednou ji přijměte a nové knihovny se nainstalují.
+
+V2.0.0.0
+
+Hlavní novinkou tohoto vydání jsou hovory: z WinZappu nyní můžete sami zahajovat, přijímat a odmítat hlasové i video hovory, aniž byste sahali po telefonu, a to s přístupným oknem hovoru, klávesovými zkratkami, vlastním nastavením zvuku a historií hovorů na nové kartě Hovory. Přibyly také zamčené chaty, hledání v archivovaných chatech, turečtina a rumunština a několik zlepšení použitelnosti, spolu s opravami situací, kdy WinZapp chtěl nové spárování, ačkoli nebylo potřeba. Pod povrchem prošel kód programu rozsáhlou reorganizací: na tom, jak WinZapp používáte, nic nemění, ale usnadňuje to jeho údržbu a opravy do budoucna.
+
+NOVINKY
+
+- Zprávy s hvězdičkou nyní používají vlastní hvězdičky WhatsAppu. Každá změna se ověřuje na propojeném zařízení; selhání a neověřené výsledky se hlásí zvlášť. Staré místní hvězdičky zůstávají, dokud v kontextové nabídce chatu nezvolíte „Synchronizovat staré místní hvězdičky s WhatsAppem“ a nepotvrdíte to. Dávku můžete zastavit po dokončení aktuálního požadavku.
+
+- Hlasové a video hovory. V soukromém chatu tlačítka „Hlasový hovor“ (Ctrl+Shift+V) a „Videohovor“ (Ctrl+Alt+Shift+V) zahájí hovor přímo z WinZappu. Hovor se otevře v okně s tlačítky dosažitelnými klávesou Tab a s vlastními zkratkami: Ctrl+M vypne nebo zapne mikrofon, Ctrl+V zapne nebo vypne kameru ve videohovoru, Ctrl+P změní hlasový hovor na videohovor, Ctrl+C otevře nastavení hovoru a Ctrl+Shift+Q hovor ukončí. Čtečka obrazovky oznámí, kdy se hovor spojí, kdy se znovu připojuje a kdy skončí.
+
+- Přijímání a odmítání hovorů ve WinZappu. Okno příchozího hovoru má nyní tlačítka „Přijmout“, „Odmítnout“ a „Ztišit vyzvánění“; u videohovoru „Přijmout s videem“ a „Přijmout bez videa“. Zkratky tohoto okna fungují jen s klávesou Alt a podtrženým písmenem, takže omylem stisknutá klávesa hovor nepřijme ani neodmítne.
+
+- Nová karta Hovory (Alt+6) s historií hovorů ze všech chatů, rozdělenou na Všechny, Zmeškané, Odmítnuté a Přijaté; mezi nimi přepínáte klávesami Ctrl+Tab a Alt+Shift+Nab. V seznamu Enter otevře chat hovoru, Ctrl+Shift+R zavolá zpět na zmeškaný hovor a F5 seznam obnoví.
+
+- Hovory se zobrazují v chatu i v seznamu chatů jako ve WhatsAppu: „Zmeškaný hlasový hovor“, „Přijatý videohovor“ a podobně, na místě v chatu, kde se odehrály. U zmeškaného hovoru zavolá zpět tlačítko „Zavolat zpět“ nebo Ctrl+Shift+R.
+
+- Nastavení zvuku a videa hovorů. Na kartě Hovory v Nastavení volí „Nastavení zvuku hovoru“ mikrofon a reproduktor používané pro hovory a „Nastavení videa hovoru“ kameru. Je tam také potlačení ozvěny, které omezuje vlastní zvuk vracející se zpět, když místo sluchátek používáte reproduktory, potlačení šumu mikrofonu, které snižuje stálý šum, například z ventilátorů a syčení, a výhradní režim pro mikrofon i pro reproduktor. Během hovoru se stejné možnosti otevřou klávesou Ctrl+C.
+
+- Zamčené chaty (Alt+7). „Zamknout chat“ v kontextové nabídce nebo klávesou Alt+Shift+N přesune chat do trezoru chráněného 6 až 12místným PINem, pryč ze seznamu chatů, z archivovaných chatů, z hledání i z okna přeposílání. Oznámení z těchto chatů říkají jen to, kolik přišlo nových zpráv, bez jména a bez obsahu. Při nastavení trezoru WinZapp vytvoří klíč pro obnovení, který lze nechat přečíst nahlas nebo zkopírovat, abyste mohli nastavit nový PIN, pokud zapomenete ten současný. Trezor se zavře sám, když se WinZapp minimalizuje, skryje do oznamovací oblasti nebo přepne na jiný panel, a také, chcete-li, po určité době bez používání; Ctrl+Shift+K trezor okamžitě zavře a skryje. Zamčené chaty lze také odebrat z navigační nabídky: trezor se pak otevírá zadáním tajného kódu do hledání chatů.
+
+- Hledání v archivovaných chatech. Archivované chaty (Alt+3) mají nyní pole pro hledání jako hlavní seznam: Ctrl+F vás do něj přenese a šipka dolů přejde na první výsledek.
+
+- Dva nové jazyky: turečtina a rumunština. Zvolte je v Nastavení na kartě Obecné.
+
+- Reagujte jakýmkoli emoji. „Přidat další reakce“ na konci 12 rychlých voleb otevře úplný výběr; emoji, která používáte často, postupně zaujmou místo mezi těmito rychlými volbami, od nejpoužívanějšího. Pokud chcete každou reakci najít vždy na stejné pozici, použijte novou kartu Reakce v Nastavení: se zapnutou volbou „Použít pevné rychlé reakce“ se 12 pozic už podle používání nemění a Enter na pozici otevře výběr emoji, kde zvolíte, která reakce tam patří.
+
+- Zobrazení souboru uloženého pomocí Uložit jako v jeho složce. Jakmile taková kopie zvolená uživatelem existuje, použijte Ctrl+Enter, položku kontextové nabídky „Zobrazit ve složce“ nebo tlačítko dosažitelné klávesou Tab vedle tlačítek Otevřít a Uložit jako, čímž se otevře Průzkumník souborů s vybraným souborem; samotná interní stahování tuto akci nenabízejí.
+
+- Volba, zda zprávy s hvězdičkou zůstanou při vymazání chatu. Potvrzení vymazání má nyní možnost „Ponechat zprávy s hvězdičkou“, ve výchozím stavu zaškrtnutou, stejně jako ve WhatsApp Web. Když ji zrušíte, zprávy s hvězdičkou se vymažou spolu se vším ostatním, i v telefonu. Platí při vymazání jednoho chatu, několika vybraných chatů i archivovaného chatu.
+
+- Potvrzení před označením všech chatů jako přečtených. Příkaz se nyní nejdřív zeptá, s výchozí odpovědí Ne, takže náhodně stisknuté Alt a Enter už neoznačí všechno jako přečtené, ani v telefonu. Otázka má volbu „Už nezobrazovat“: když ji zaškrtnete a potvrdíte Ano, další požadavky označí všechno rovnou. Chcete-li se znovu dotazovat, použijte v Nastavení na kartě Rozhraní volbu „Před označením všech chatů jako přečtených žádat o potvrzení“.
+
+- Záloha profilu v Nastavení. Nová karta Záloha profilu určuje, jak často WinZapp při zavření obnovuje kopii profilu prohlížeče, kterou používá k obnovení připojení, ve výchozím stavu každých 24 hodin. Zálohu lze pořídit i při otevřeném WinZappu, v intervalu, který zvolíte: WhatsApp se po dobu zálohování odpojí, což může trvat několik minut, a WinZapp se může zeptat před každou zálohou. Nová záloha nahradí předchozí, až když se WhatsApp s ní znovu připojí. Pokud nechcete na zálohu obětovat místo, zaškrtněte „Neuchovávat zálohy profilu“ s vědomím, že při poškození profilu budete muset znovu spárovat; po zaškrtnutí WinZapp řekne, kolik místa zálohy zabírají, a zeptá se, zda je smazat.
+
+- Export a import nastavení. V nabídce Soubor zapíše „Exportovat nastavení“ vaše předvolby do souboru a „Importovat nastavení“ použije tento soubor tady, hned a bez restartu — pro přenos všeho na jiný počítač nebo jiný účet. Připojení k WhatsAppu a to, co patří jednomu účtu, například vymazané chaty a zvuky jednotlivých chatů, v souboru nejsou. Pokud používáte vlastní API, jeho adresa, port a klíč se přenášejí s ním.
+
+- Mezerník přehraje a pozastaví zvuk nebo video s fokusem. Tato klávesa v seznamu zpráv dosud nedělala nic. Je užší než Enter: nikdy neotevře odkaz, dokument, prohlížeč ani chat kontaktu.
+
+- Režim výběru. Jakmile vyberete první položku klávesou Ctrl+Mezerník, samotný mezerník vybírá a ruší výběr dalších — v seznamu chatů, v seznamu zpráv i v okně přeposílání — aniž byste museli u každé držet Ctrl. Čtečka obrazovky oznámí zapnutí i vypnutí tohoto režimu, který se vypne sám, jakmile není nic vybráno. Pokud chcete, aby mezerník vždy přehrával, zrušte v Nastavení, Rozhraní, zaškrtnutí volby „Mezerník vybírá/ruší výběr, když už nějaký výběr existuje“.
+
+- Esc nejdřív zruší výběr, až potom zavře. Když jsou zprávy vybrány, první Esc je jen zruší a teprve druhý zavře chat. Lze to vypnout také v Nastavení, Rozhraní.
+
+- Stereo hlasové zprávy. S mikrofonem, který opravdu nahrává stereo, může hlasová zpráva zachovat zvuk z obou stran. Zaškrtněte „Nahrávat hlasové zprávy ve výchozím stavu stereo“ na kartě Zvuková zařízení v Nastavení, nebo použijte nové tlačítko pod „Nahrát hlasovou zprávu“ (Ctrl+Shift+G) a nahrajte jen jednu zprávu v opačném režimu: stereo, když je výchozí mono, mono, když je výchozí stereo. Stereo nahrávka se odešle jako zvuková zpráva, nikoli jako hlasová zpráva, takže se přehraje i na iPhonu. Pokud mikrofon neposkytuje dva kanály, zpráva se nahraje mono a WinZapp vám to oznámí.
+
+- Nová synchronizace jen otevřeného chatu klávesou Shift+F5, také v nabídce Synchronizace. Na rozdíl od F5, které všechny chaty smaže a stáhne znovu, Shift+F5 znovu načte zprávy otevřeného chatu z WhatsAppu, chybějící vloží na správné místo a odstraní ty, které tam už neexistují, aniž by sahalo na starší historii. F5 a Shift+F5 se nyní ptají na potvrzení, s výchozí odpovědí Ne a volbou „Už nezobrazovat“; chcete-li se znovu dotazovat, použijte odpovídající volby na kartě Rozhraní v Nastavení. Když je chat už aktuální, nebo v něm WhatsApp nemá žádné zprávy, Shift+F5 to řekne, místo aby oznámilo, že se nepodařilo synchronizovat.
+
+- Globální klávesová zkratka, která vrací WinZapp z oznamovací oblasti, ho tam nyní také posílá: když je WinZapp v popředí, stejná zkratka ho skryje do oznamovací oblasti. Ve všech ostatních situacích okno stále přenese do popředí.
+
+- Nahrávání mikrofonu spolu se zvukem počítače. Nové tlačítko „Nahrát mikrofon a zvuk počítače“ (Ctrl+Shift+H) nahraje do jedné zprávy váš hlas i vše, co počítač přehrává, například video, hudbu nebo samotnou čtečku obrazovky. Při nahrávání dva posuvníky nastavují zvlášť hlasitost ostatních zvuků počítače a NVDA; bez NVDA je druhý zakázaný. Tyto hlasitosti ovlivňují jen nahrávku, ne to, co slyšíte, a pamatují se pro každý účet. Před zahájením WinZapp upozorní, že do nahrávky půjde vše, co v počítači hraje, s volbou „Už nezobrazovat“; chcete-li být upozorněni znovu, použijte na kartě Rozhraní volbu „Upozornit před nahráváním zvuku počítače“. Nahrávka se odešle jako zvuková zpráva.
+
+- Zavření jen aktuálního účtu. Při více účtech „Zavřít aktuální účet“ v nabídce Účty (Ctrl+F4) zavře jen účet, ve kterém jste, uvolní jeho paměť a připojení a přepne vás na jiný otevřený účet; ostatní běží dál. Chcete-li ho znovu otevřít, vyberte ho v nabídce Účty jiného účtu nebo stiskněte Ctrl+Alt s jeho číslem. Pokud je to jediný otevřený účet, WinZapp se nejdřív zeptá, protože jeho zavřením se program ukončí.
+
+- Rychlé přepnutí zvukového zařízení. Ctrl+Alt+Shift+H otevře seznam přehrávacích zařízení a Ctrl+Alt+Shift+G seznam nahrávacích zařízení, číslovaných od 1 do 0: stiskem čísla přepnete okamžitě, nebo použijte šipky a Enter. Přepnutí platí pro zvuky, hlasové zprávy i hovory — probíhající hovor se přesune na nové zařízení bez přerušení — a pro všechny otevřené účty, dokud WinZapp nezavřete. Zařízení zvolená v Nastavení zůstávají beze změny.
+
+- Volba, co říkají oznámení na pozadí. Na kartě Obecné v Nastavení nabízí „Obsah oznámení na pozadí“ tři úrovně: zvuk, název chatu nebo skupiny a text zprávy, jako dosud; zvuk a název chatu nebo skupiny bez textu; nebo jen zvuk, bez oznámení na obrazovce a bez čtení nahlas. Oznámení ze zamčených chatů stále neukazují ani jméno, ani obsah.
+
+- Návrat k výsledkům hledání při zavření chatu. Když je na kartě Rozhraní v Nastavení zaškrtnuto „Ponechat hledání chatů při otevření chatu“, hledání chatů zůstane aktivní, když otevřete nalezený chat, a Esc vrátí fokus na tento chat mezi výsledky místo na úplný seznam. Volba je ve výchozím stavu vypnutá.
+
+- Přeposílání hlasových zpráv jako hlasových zpráv. WhatsApp mění každou přeposlanou hlasovou zprávu na obyčejný zvuk, čímž ji vyřadí z postupného přehrávání hlasových zpráv v cílovém chatu. Když je na kartě Rozhraní v Nastavení zaškrtnuto „Přeposílat hlasové zprávy jako hlasové zprávy místo zvuku“, kopie dorazí jako hlasová zpráva a dál je označená jako přeposlaná. Volba je ve výchozím stavu vypnutá.
+
+- Stahování aktualizací na pozadí. Když je na kartě Obecné v Nastavení zaškrtnuto „Stahovat aktualizace na pozadí, bez okna s průběhem“, přijatá aktualizace, WinZappu nebo WPPConnect, se stáhne bez okna s průběhem a vy dál normálně používáte aplikaci, připojeni. Teprve když je připravena, WinZapp oznámí, že se chystá instalovat: u aktualizace samotného WinZappu se zavře a znovu otevře; u aktualizace WPPConnect přejde do offline jen na dobu potřebnou k přepnutí verzí a restartu, místo po celou dobu stahování a instalace. Pokud právě voláte, oznámení počká na konec hovoru. Volba platí pro všechny účty a je ve výchozím stavu vypnutá.
+
+VYLEPŠENÍ
+
+- Kontrola pravopisu: zvuk chyby se nyní přehraje i když napíšete interpunkci (čárku, tečku, otazník a podobně) hned za slovo s chybou, nikoli jen mezeru, a také když kurzor dorazí ke slovu s chybou šipkami, Ctrl+šipkami, klávesami Home, End nebo myší.
+
+- Velká reorganizace kódu. Dva největší soubory WinZappu, které samy o sobě měly přes 50 000 řádků a obsahovaly téměř vše, co program dělá, byly rozděleny na desítky menších částí, z nichž každá se stará o jednu věc: synchronizaci, připojení, odesílání zpráv, hovory, seznam chatů a tak dále. Pro vás jako uživatele se nic nemění. Pro vývojáře je mnohem snazší každou část najít, pochopit a opravit a mnohem těžší, aby oprava nepozorovaně něco jiného rozbila — a právě to drží WinZapp dlouhodobě zdravý.
+
+- Protokoly WinZappu a místního serveru (log.log a wppconnect.log) už neobsahují telefonní čísla, identifikátory WhatsAppu ani jména kontaktů: objevují se zamaskované. Protokoly nyní můžete při hlášení problému odeslat, aniž byste odhalili své kontakty.
+
+- Polský překlad byl revidován.
+
+- Zvukové soubory vložené do pole zprávy klávesou Ctrl+V lze nyní odeslat jako zvuk nebo jako dokument, s novou volbou „Zvukové soubory vložené do pole zprávy (Ctrl+V)“ na kartě Soubory a ukládání v Nastavení; výchozí je zvuk. Zpráva se v chatu hned zobrazí s typem, v jakém bude odeslána.
+
+- Archivované a zamčené chaty lze nyní vybírat stejně jako hlavní chaty: Ctrl+Mezerník, Shift+šipky, Shift+Home/End, Ctrl+Shift+Mezerník a mezerník v režimu výběru, se stejným zvukem a oznámeními. Nabídka „Hromadné akce“ (s vlastními zkratkami) umí archivované chaty vrátit z archivu, vymazat, smazat a označit jako přečtené nebo nepřečtené a zamčené chaty odemknout nebo označit jako přečtené či nepřečtené.
+
+- Automatické stahování médií se nyní hned řídí volbou „Automaticky stahovat média“ na kartě Úložiště v Nastavení: zrušením zaškrtnutí se probíhající stahování zastaví a zaškrtnutím (nebo zaškrtnutím jiného typu médií) se stahování spustí, aniž by se čekalo na další synchronizaci. Když je volba zrušena, platí to nyní i pro média ve zprávách, které dorazí při otevřeném WinZappu, a seznam typů je zakázaný, přičemž zachová to, co bylo zaškrtnuto.
+
+- WinZapp nyní udržuje svůj seznam verzí WhatsApp Web aktuální. Při spuštění na pozadí stáhne novější, pokud existuje, a použije ji při dalším spuštění WinZappu, což opravuje hovory selhávající v instalacích, kde seznam zastaral.
+
+- Když se hovor nemůže zahájit, protože používaná verze WhatsApp Web hovory nepodporuje, WinZapp to nyní řekne a poradí, co zkusit (restartovat WinZapp nebo v nabídce Nápověda zvolit „Vynutit přeinstalaci WPPConnect“), místo aby přečetl kód chyby.
+
+- Instalační program se nyní stahuje mnohem menší: soubory WinZappu v něm jsou komprimované, jako už byly v přenosném ZIPu, a instalační program při instalaci každý soubor kontroluje.
+
+- Instalační a odinstalační program se nyní zobrazují ve všech jazycích, ve kterých je WinZapp dostupný: brazilské portugalštině, evropské portugalštině, španělštině, polštině, rumunštině, turečtině a angličtině. Řídí se jazykem zobrazení Windows a pro jakýkoli jiný zobrazují angličtinu.
+
+- Knihovna WhatsAppu, kterou WinZapp používá, byla aktualizována. Poznámky jejích vývojářů uvádějí opravy vytváření skupin, získávání a resetování pozvánkových odkazů do skupin, úprav popisů skupin, změny vašeho profilového jména a nahrávání médií v nedávných verzích WhatsApp Web. Pokud vám WinZapp při spuštění nabídne aktualizaci WPPConnect, přijměte ji, aby se nová knihovna nainstalovala.
+
+- Hledání v konverzaci klávesami F3 a Shift+F3. Nyní můžete skočit na další výsledek klávesou F3 a na předchozí klávesou Shift+F3 odkudkoli v otevřené konverzaci, včetně seznamu zpráv, aniž byste se vraceli do pole hledání; fokus následuje výsledek a čtečka obrazovky oznámí jeho pozici. Enter a Shift+Enter dál fungují jako alternativa, ale jen v poli hledání, protože v seznamu zpráv už dělají jiné věci. Tlačítka „Předchozí výsledek“ a „Další výsledek“ nyní oznamují Shift+F3 a F3 a nápověda ke zkratkám byla aktualizována.
+
+- Přeposílání nyní potvrdí, že se povedlo. Dříve se oznamovalo jen selhání; nyní se na konci zobrazí okno s hlášením „Zpráva přeposlána.“ nebo s počtem přeposlaných zpráv.
+
+- Chaty, které zamknete pomocí Zámku chatu WhatsAppu v telefonu, jsou nyní skryté i ve WinZappu. Zmizí ze seznamu konverzací a objeví se jen v části „Zamčené chaty“ (Alt+7), po zadání PINu WinZappu; pokud jste ho nikdy nenastavili, WinZapp vám při prvním použití nabídne jeho vytvoření. Odemknout je lze jen v telefonu, takže WinZapp u těchto chatů nenabízí „Odemknout chat“, a chat, který v telefonu odemknete, se sám vrátí do seznamu.
+
+OPRAVY
+
+- Hovory už nekončí chybou „NumPy was built with baseline optimizations“ následovanou „cannot load module more than once per process“ na počítačích se starším procesorem nebo procesorem omezeným virtuálním strojem. WinZapp nyní obsahuje sestavení NumPy, které běží na jakémkoli 64bitovém procesoru.
+
+- Hovory: opravena chyba „cannot load module more than once per process“, která se mohla objevit při zahájení hlasového nebo videohovoru. Hovorový modul WhatsAppu se nyní spouští jen jednou a sdílí se, místo aby ho znovu spouštěla každá akce hovoru.
+
+- Když jste napsali někomu, kdo není ve vašich kontaktech a nemá ve svém profilu WhatsAppu jméno, chat začal zobrazovat vaše vlastní jméno místo jeho telefonního čísla. Nyní dál zobrazuje telefonní číslo, dokud se nezjistí jeho skutečné jméno.
+
+- Odinstalační program se nyní řídí jazykem zobrazení Windows jako instalační, místo aby se vždy zobrazoval v portugalštině.
+
+- Přeposílání zpráv už neselhává v nedávných verzích WhatsApp Web, kde bylo každé přeposlání odmítnuto s chybou „forwardMessages function is not available“.
+
+- Zahájení hlasové zprávy s ztlumenými oznámeními o nahrávání už nenechá čtečku obrazovky začít říkat „Odeslat“, než ji přeruší. WinZapp se nyní vyhne automatickému přesunu fokusu, který ořezané oznámení způsoboval, a klávesy Ctrl+R, Ctrl+Shift+P a Ctrl+Shift+D zůstávají k dispozici.
+
+- Zprávy, které jste v konverzaci vybrali, zůstaly vybrané i po jejím zavření a po opětovném otevření byly zase vybrané. Výběr nyní končí s konverzací.
+
+- Když WhatsApp krátce po otevření aplikace odmítl připojení, záložní kopie profilu prohlížeče se nikdy neobnovila: pokud párovací kódy začaly přicházet v prvních několika sekundách, WinZapp relaci zavřel a poslal vás znovu párovat, i když byla uložená dobrá kopie. Nyní kopii obnoví, jakmile se objeví první kód, a nové spárování vyžaduje, jen když obnova nepomůže.
+
+- Přidání člena skupiny podle telefonního čísla nedělalo nic: tlačítko „Přidat číslo“ nikoho nepřidalo a nezobrazilo žádnou chybu. Nyní číslo přidá hned a oznámí, zda se to povedlo, a neplatné číslo se ohlásí. Ve stejném dialogu se pole hledání nyní čte jako „Hledat kontakt“.
+
+- Při otevřeném chatu se seznam zpráv každou minutu zmenšil zpět na nastavený limit a starší zprávy mizely — včetně uložené historie. WinZapp si zprávy mimo rozsah, který ve WhatsAppu kontroluje, pletl se zprávami smazanými v telefonu. Zpráva se nyní odstraní, jen když WhatsApp ukáže, že opravdu už neexistuje — nikdy jen proto, že se nepodařilo ji najít, a nikdy v období, které obnova profilu vrátila zpět — a seznam se při čtení už nezmenšuje.
+
+- Ve skupinách s mnoha účastníky mohly informace o skupině minuty zůstat na „Načítání...“ — Přehled a seznam Účastníci se zobrazily, až když WinZapp jeden po druhém dohledal číslo každého člena, jehož číslo ještě neznal. Vypadalo to zamrzlé a pomohlo jen zavřít a znovu otevřít dialog. Informace se nyní zobrazí, jakmile skupina odpoví, a chybějící jména a čísla se do seznamu doplní dodatečně, aniž by vás přesunula z řádku, na kterém jste.
+
+- Změna jazyka v Nastavení a stisk Použít nyní přeloží všechny volby. Některé zůstaly v předchozím jazyce, dokud se Nastavení nezavřelo a znovu neotevřelo, například „Po otevření chatu zobrazit nejvýš tolik zpráv“ a „Počet zpráv k přeskočení při stisku Page Up / Page Down“.
+
+- Výchozí rychlost přehrávání zvuku se už sama nevrací na 1x. Po otevření Nastavení bylo pole na kartě Přehrávání zvuku prázdné bez ohledu na uloženou rychlost a stisk Použít a poté OK přepsal rychlost hodnotou 1x. Uložená rychlost se nyní zobrazí vybraná a zachová se.
+
+- Po obnovení profilu prohlížeče WinZappem se chaty s nepřečtenými zprávami už nezobrazují jako přečtené.
+
+- Kopírování části okna s textem zprávy (Alt+C) přinášelo zalomení řádků, která zpráva neměla, všude tam, kde okno dlouhé řádky dělí, aby se lépe četly. Kopírování nyní dává zprávu tak, jak byla napsána, jen s jejími vlastními zalomeními.
+
+- Zprávy, které WhatsApp ještě nestihl načíst, z chatu mizely a odpověď na některou z nich citovala zprávu, která se nikde neobjevila. Stává se to například u zpráv od někoho, kdo změnil telefon, dokud mu je telefon znovu neodešle. Nyní se zobrazí jako „Čekám na tuto zprávu. Může to chvíli trvat.“ jako ve WhatsAppu a nahradí je text, jakmile dorazí, nebo dříve, když někdo odpoví s citací zprávy.
+
+- Počítadlo nepřečtených zpráv skupiny mohlo zmizet, když někdo zareagoval na zprávu, i když zprávy zůstaly nepřečtené, a ve skupinách se systémovými oznámeními samo každou minutu klesalo. Počítadlo nyní ukazuje zprávy, které opravdu nejsou přečtené.
+
+- Při kopírování zprávy (Ctrl+C), otevření jejího textu (Alt+C) nebo kopírování více zpráv najednou se lidé, kteří v ní byli zmíněni, objevili jako telefonní čísla nebo jako nesmyslný řetězec číslic místo jména zobrazeného v seznamu zpráv. Nyní se objevují jako jména.
+
+- U vlastního zvuku oznámení bez vybraného souboru, v údajích chatu nebo na kartě Tóny upozornění v Nastavení, zůstalo tlačítko ukázky dostupné a zobrazilo chybu. Nyní se objeví, jen když zadaná cesta vede k existujícímu souboru.
+
+- Při otevřených více účtech se aktualizace nikdy nedokončila: WinZapp se znovu otevřel ve staré verzi a nabídl stejnou aktualizaci znovu, bez vysvětlení, co se stalo. Nyní před instalací zavře ostatní účty a pokud se aktualizaci nepodaří dokončit, řekne vám to při dalším spuštění.
+
+- Zprávy pro Meta AI se nedoručovaly a její odpovědi se zobrazovaly prázdné. WhatsApp vyžaduje před první zprávou přijetí podmínek služby Meta AI: WinZapp nyní tyto podmínky zobrazí s odkazem k přečtení a zaznamená váš souhlas. Pokud je zpráva přesto odmítnuta, oznámení vysvětlí proč a odpovědi Meta AI ukazují svůj text.
+
+- V odpovědi se odkazy citované zprávy braly jako vlastní odkazy odpovědi: staly se zastávkou klávesy Tab, mohly spolu s vlastními odkazy odpovědi tvořit seznam odkazů a Enter otevřel citovaný odkaz místo zobrazení textu zprávy. Nyní se počítají jen vlastní odkazy odpovědi.
+
+- Kliknutí na oznámení o zprávě při otevřeném panelu Stav otevřelo chat za ním a nechalo fokus klávesnice uvízlý na neviditelném ovládacím prvku, dokud nestisknete Alt+1. Totéž se dělo při otevření chatu účastníka z informací o skupině. WinZapp nyní před otevřením chatu zobrazí seznam chatů.
+
+- V informacích o skupině Enter na účastníkovi, se kterým jste nikdy nemluvili nebo který se zobrazoval jen jako číslo, zavřel dialog a nechal vás ve skupině. Nyní otevře soukromý chat s ním.
+
+- Po přidání místního kontaktu z informací o chatu seznam zpráv dál zobrazoval jméno, které daná osoba používá ve WhatsAppu, dokud se WinZapp nerestartoval. Nové jméno se nyní zobrazí hned.
+
+- Při párování jiného čísla, než bylo předchozí, WinZapp smaže data starého účtu, ale již běžící synchronizace několik minut dál přidávala do seznamu chaty tohoto účtu, které pak znovu zmizely. Tato synchronizace se nyní zastaví okamžitě.
+
+- Poté, co se změnilo zařízení pro výstup zvuku — odpojila se USB nebo Bluetooth sluchátka, přepnulo se výchozí zařízení Windows nebo se změnil výstup v Nastavení — se zvuková zpráva, kterou jste chtěli přehrát, mohla bez upozornění vůbec nepřehrát a fungovala až na druhý pokus. WinZapp se nyní přepne na výchozí zařízení a zprávu přehraje napoprvé.
+
+- Když se počítač probudil ze spánku ještě bez internetu, mohl WinZapp zůstat odpojený i po návratu internetu, dokud se nezavřel a znovu neotevřel. Nyní před opětovným otevřením připojení k WhatsAppu počká na síť.
+
+- Když dorazilo více zpráv ze stejného chatu najednou, krátce poté, co jste ten chat ve WinZappu přečetli, mohlo počítadlo nepřečtených ukazovat méně zpráv, než dorazilo: tři najednou odeslané soubory se zobrazily jako dvě nepřečtené. Počítadlo nyní ukazuje všechny.
+
+- Ponechání chatu otevřeného a přepnutí na archivované chaty (Alt+4) způsobilo, že WinZapp dál bral tento chat jako ten, který čtete: jeho nové zprávy se označovaly jako přečtené, přehrával se zvuk otevřeného chatu a četly se nahlas, ačkoli jste byli v jiném panelu. To se nyní děje, jen když je panel chatu na obrazovce; chat zůstává otevřený a při návratu ho najdete tam, kde jste ho nechali.
+
+- V archivovaných chatech Alt+M nepřešlo na seznam zpráv otevřeného chatu, jako to dělá v hlavních chatech. Nyní to funguje odkudkoli v panelu.
+
+- Chat, který máte otevřený v jednom seznamu, se nyní skryje, když přepnete na jiný: hlavní chaty (Alt+1), archivované chaty (Alt+4) nebo zamčené chaty. Přepnutí jen změní seznam a postaví vás na něj; neukáže ani nenačte znovu otevřený chat. Chat zůstává otevřený a vrátíte ho klávesami Alt+M, Alt+2 nebo Alt+3, nebo jeho opětovným otevřením; objeví se pak v seznamu, ze kterého byl otevřen. Tím se také opravuje archivovaný chat, který zůstával na obrazovce v hlavních chatech. Chat otevřený z hlavních chatů jim patří, i když je archivovaný a byl nalezen polem hledání.
+
+- Totéž platí pro každý jiný panel, například Stav nebo Hovory: když za ním zůstane otevřený chat, jeho nové zprávy se oznamují jako zprávy kteréhokoli jiného chatu a neoznačují se jako přečtené. Zprávy z archivovaných chatů se oznamují, jen když je na obrazovce seznam archivovaných.
+
+- Oznámení „píše“ a „nahrává zvuk“ se dál četla pro chat ponechaný otevřený za jiným panelem (Alt+4, Stav, Hovory...). Nyní se oznamují, jen když je tento chat na obrazovce, jako se tak už dělo u označování jako přečtené a u zvuků.
+
+- V chatu, který byl někdy vymazán, počítadlo nepřečtených zpráv asi minutu po příchodu zprávy samo zmizelo a otevření chatu ho neoznačilo jako přečtený v telefonu. Stávalo se to hlavně ve vytížených ztlumených skupinách. Nyní počítadlo zůstává, dokud chat nepřečtete, a přečtení ve WinZappu ho označí jako přečtený i v telefonu.
+
+- Zprávy k jednorázovému zobrazení dorazily bez počítadla, zvuku a oznámení a po synchronizaci zůstaly navždy jako zpráva, která se stále načítá. Nyní se zobrazí „Zpráva k jednorázovému zobrazení. Zobrazíte ji v telefonu.“ se zvukem a oznámením nové zprávy. Samotný obsah zůstává v telefonu, jako ve WhatsApp Web.
+
+- Při otevření ze síťové složky — například ze složky Stažené ve virtuálním stroji Parallels na Macu, která ve skutečnosti leží na druhém počítači — WinZapp nemohl nainstalovat svůj místní server a zobrazil nesrozumitelnou chybu. Nyní řekne, že odtud běžet nemůže, a vysvětlí, jak to napravit: nainstalovat pomocí WinZappInstaller, nebo přesunout složku na disk přímo v počítači.
+
+- Odpověď na výzvu k aktualizaci, když se WinZapp ještě spouštěl, ho mohla nechat bez okna, běžícího na pozadí, a znovu se otevřel až po ukončení procesu nebo restartu počítače. Výzva nyní počká na otevření hlavního okna a pokud se vypnutí zasekne, WinZapp se ukončí sám, místo aby zůstal zaseknutý.
+
+- Čtečka obrazovky už bez důvodu znovu nečte zprávu s fokusem v otevřené konverzaci. Když nová zpráva dorazila spolu s reakcí (nebo po zprávě, kterou jste odeslali), automatické obnovení přepsalo celý seznam zpráv a NVDA zopakovalo položku, na které jste byli; nyní se seznam aktualizuje po řádcích a dotkne se jen řádků, které se skutečně změnily.
+
+- Oznámení „píše“ a „nahrává zvuk“ se ve skupinách opět čtou. WhatsApp začal hlásit, kdo píše, způsobem, který WinZapp neuměl přečíst, takže to oznamovaly jen soukromé chaty.
+
+- Výběr konverzace, která už byla otevřená, ze seznamu nyní respektuje nastavení „Po otevření chatu přejít na“ (pole zprávy, nebo oddělovač nepřečtených / poslední zpráva); dříve šel vždy do pole zprávy.
+
+- Odpověď na zprávu se zmínkou o někom v odpovědi se příjemcům odeslala jako nová zpráva, bez citace, ačkoli ji WinZapp zobrazoval jako odpověď. Citace nyní odchází spolu se zmínkou.
+
+- Oznámení o aktualizacích se nyní zobrazují i při spuštění WinZappu s Windows: v tom případě se nenabídla ani aktualizace samotného WinZappu, ani serveru WPPConnect. Oznámení o serveru WPPConnect také nyní nabízí novější vydání, než se kterým byl WinZapp otestován, jako doporučenou aktualizaci, kterou můžete odmítnout, místo aby to dělalo jen tehdy, když sám WinZapp zvýšil požadovanou verzi.
+
+- V chatu, jehož starší zprávy jsou jen v telefonu, se WinZapp po dosažení první zprávy neustále ptal telefonu na ně: nic nedorazilo, telefon mohl pokaždé zobrazit oznámení o synchronizaci a seznam zůstával minuty zaneprázdněný. WinZapp nyní tento případ pozná, nic se neptá a oznámí „Starší zprávy zobrazíte ve WhatsAppu v telefonu.“
+
+V1.1.1.0
+
+Toto vydání je o tom, aby váš účet zůstal připojený. WinZapp nově uchovává zálohu profilu prohlížeče — v něm totiž ve skutečnosti žije vaše připojení k WhatsAppu — a když ho přestane WhatsApp přijímat, sám ho obnoví a řekne vám, co se stalo. K tomu přibývají opravy situací, které přerušily relaci a donutily aplikaci znovu žádat o spárování: vypnutí počítače, uspání a probuzení a samovolný restart připojení aplikací. Přibyla také kontrola pravopisu v poli zprávy a akce s odkazy.
+
+NOVINKY
+
+- Automatické obnovení profilu prohlížeče. Vaše připojení k WhatsAppu je uložené v profilu prohlížeče, který WinZapp používá pod kapotou, a když přestal být přijímán, jediným východiskem bylo znovu spárovat. WinZapp nově uchovává jeho zálohu, ponechává i předchozí kopii a když zjistí, že připojení bylo odmítnuto, sám ji obnoví — a nahlas oznámí, že profil obnovil a znovu se připojuje. Nikdy nenabídne kopii, kterou WhatsApp už odmítl, a pokud neexistuje žádná použitelná kopie, řekne to srozumitelně, místo aby vás nechal offline bez vysvětlení.
+
+- Kontrola pravopisu v poli zprávy. V Nastavení si vyberete mezi tím, že se bude řídit vlastním nastavením pravopisu ve Windows (výchozí), bude vždy zapnutá, nebo vždy vypnutá. Přibyl také samostatný zvuk pravopisné chyby, který nastavíte spolu s ostatními zvuky.
+
+- Akce s odkazy ve zprávách. Pokud zpráva obsahuje odkazy, kontextová nabídka nově nabízí Otevřít odkaz a Kopírovat odkaz pro odkaz, na kterém se nacházíte, a Ctrl+C zkopíruje tento odkaz místo celé zprávy.
+
+- Upozornění na nekompletní vnitřní prohlížeč. Pokud se prohlížeč, který WinZapp používá k připojení k WhatsAppu, nemůže spustit — obvykle proto, že antivirový program odstranil jeho část — aplikace to řekne jasnými slovy a vysvětlí, co dělat, místo aby to vypadalo jako problém WhatsAppu.
+
+- Upozornění na nepotvrzené odeslání. Když WhatsApp zprávu přijme, ale nepotvrdí doručení, WinZapp vám doporučí zkontrolovat chat před opětovným odesláním, aby se stejná zpráva nedoručila dvakrát.
+
+VYLEPŠENÍ
+
+- Spuštění s Windows se nyní připojí mnohem dříve. Aplikace dřív začala čekat na připojení až poté, co ho už zkusila použít, a dlouho zbytečně ukazovala „WhatsApp odpojen“. Nyní počká, až bude všechno připravené, a teprve potom se objeví v oznamovací oblasti.
+
+- Seznam zpráv se už každou minutu nepřestavuje celý. Přepíšou se jen řádky, které se opravdu změnily, takže odečítač přestane znovu číst zprávu, na které stojíte, a zvuk výběru se už nespouští sám od sebe.
+
+- Méně oznámení o synchronizaci na telefonu. WinZapp žádá telefon o starší historii jen v chatech, které jste otevřeli, vždy jen jednu žádost naráz, a úplně přestane žádat, jakmile chat odpoví, že už nemá nic dalšího.
+
+- Chaty, které synchronizace přestala kontrolovat, se znovu zkontrolují samy, aniž byste museli obnovovat klávesou F5.
+
+- Při více otevřených účtech najednou otevře aktualizace WinZappu jediné okno místo jednoho pro každý účet.
+
+- Zvuk: WinZapp se mikrofonu nejprve zeptá na jeho vlastní vzorkovací frekvenci a až potom zkouší pevné, a výstup zvuku se sám obnoví, když se změní nebo odpojí výchozí zařízení.
+
+- Reakce, které přišly, když byl chat zavřený, se nyní zobrazí po jeho otevření.
+
+- Zalomení řádků v poli zprávy lze nyní odečítačem obrazovky normálně procházet.
+
+- Aktualizované připojení k WhatsAppu (WPPConnect 2.10.21) včetně oprav zabezpečení a WinZapp nyní sám pozná, když se toto připojení rozešlo s očekávanou verzí a je potřeba ho přeinstalovat.
+
+OPRAVY
+
+- Vypnutí počítače už nepoškodí relaci. WinZapp zavíral připojení k WhatsAppu příliš pozdě během vypínání Windows, až když byl proces, který ho drží, už ukončen — a profil se vrátil nepoužitelný, takže příště žádal o spárování. Nyní vše zavře, zatímco se Windows ještě ptají, zda se smí vypnout.
+
+- Uspání počítače už nepoškodí relaci. Po probuzení WinZapp restartoval připojení, aniž by počkal, až prohlížeč dopíše, co měl rozepsané, a to samo stačilo ke ztrátě spárování. Nyní počká.
+
+- Odpověď na status zase funguje. Odpověď selhala s hlášením, že ji nelze odeslat.
+
+- Nejednoznačné selhání odeslání už nevytváří duplicitní zprávy: když nelze zjistit, zda WhatsApp zprávu přijal, WinZapp ji sám znovu neodešle.
+
+- Stahování velkých dokumentů je opět možné. Soubory o několika stech megabajtech ohlásily „stahování“ a nevytvořily nic.
+
+- Ukazatel průběhu odesílání a stahování nyní ukazuje přenos, který skutečně probíhá, a už se netočí u zprávy, která je hotová, ani se neobjevuje na špatném řádku.
+
+- Zrušení nebo zavření obrazovky párování už nesmaže vaše chaty, stejně jako to nedělá krátkodobé selhání ověření při spuštění. Historie se vymaže jen tehdy, když se skutečně připojí jiné telefonní číslo — a WinZapp vám řekne, že k tomu došlo.
+
+- QR kód se ohlásí, až když je opravdu na obrazovce. WinZapp dřív řekl „QR kód byl aktualizován“, ještě než se vůbec zobrazil nějaký kód, takže se zdálo, že se kód objeví až na druhý pokus. Obrazovka párování nyní říká, že se kód vytváří, ohlásí ho, když se skutečně objeví, a řekne, když se ho nepodařilo vytvořit nebo když párovací kód vypršel — místo aby mlčela nebo ohlašovala aktualizaci, která se nikdy nestala.
+
+- Nepřečtené: chaty se už neobjevují znovu jako nepřečtené, aniž by přišla nová zpráva.
+
+- Přízračný znak, který se objevoval v poli zprávy po návratu z jiného programu při spuštěném NVDA, je pryč.
+
+- Kopírování hlasové zprávy nyní funguje.
+
+- Chaty, které ukazovaly číslo místo jména, se nyní správně přiřadí.
+
+- Přepnutí účtů nyní správně vyčistí média předchozího účtu, která by jinak mohla zůstat v počítači.
+
+V1.1.0.0
+
+Toto vydání přidává kartu Média, prohlížeč médií ve vlastním okně, náhledy odkazů, hromadné akce a kartu Přístupnost v nastavení. Synchronizace chatů je mnohem rychlejší a seznam chatů se už nepřestavuje při každé zprávě, což výrazně omezuje opakované čtení odečítačem obrazovky.
+
+NOVINKY
+
+- Karta Média v chatech a skupinách. Zobrazuje fotky, videa, zvuky, hlasové zprávy, dokumenty a odkazy, s filtrováním podle typu a podle toho, zda jsou stažené, nebo nestažené, s načtením celé historie a s akcemi otevřít, uložit a smazat u každé zprávy. Zvuky a hlasové zprávy jsou dva samostatné filtry: můžete zobrazit jen jedno nebo jen druhé a zvolit, zda automatické stahování získá jedno, druhé, nebo obojí.
+
+- Prohlížeč médií ve vlastním okně s přehráním a pozastavením, přeskokem vpřed a vzad o 10 sekund, pozicí, hlasitostí a rychlostí. V nastavení si zvolíte, zda se v něm budou otevírat videa z chatů a statusy.
+
+- Náhledy odkazů ve zprávách. Pokud zpráva obsahuje dva nebo více odkazů, stanou se seznamem, ve kterém se dá pohybovat. Vaše odesílané zprávy nyní také nesou náhled.
+
+- Hromadné akce se zprávami a chaty: kopírování, označení hvězdičkou, připnutí, přeposlání, uložení a smazání zpráv; označení chatů jako přečtených nebo nepřečtených, jejich archivace a vymazání. Každá akce má vlastní zkratku a Ctrl+C zkopíruje výběr.
+
+- Karta Přístupnost v nastavení s rozšířenou kompatibilitou s odečítači obrazovky a možností používat hlas SAPI, když není spuštěn žádný odečítač obrazovky.
+
+- Karta Soubory a ukládání, kde zvolíte, zda se dialogy ukládání otevírají v poslední použité složce, ve složce Stažené soubory, nebo ve složce, kterou si vyberete.
+
+- Reakce: nyní vidíte, která reakce je vaše, a odeberete ji jejím opětovným výběrem.
+
+- Uložení přijaté zprávy s kontaktem jako kontaktu klávesou Enter nebo mezerníkem.
+
+- Přehrání již nahraného zvuku během pozastaveného nahrávání pomocí Ctrl+P.
+
+- Přestavěný výběr země v dialogu párování: používá zemi a jazyk nastavené ve Windows, je seřazený abecedně, přijímá vyhledávání psaním více písmen a chrání předvolbu země před nechtěnou úpravou.
+
+- Nová nastavení: zobrazovat „včera“ místo data, ohlašovat „Přeposláno“ před odesílatelem, rozlišovat hlasové zprávy od zvuků, což je nyní výchozí místo čtení všeho jako zvuku, zjistit délku videa hned po stažení, zvolit, které typy médií se zobrazují ve výchozím stavu, a přestat označovat zvuky jako přehrané.
+
+- Hledání v seznamech kontaktů („Připojit kontakt“ a „Přidat člena“): pole má fokus hned po otevření seznamu, během psaní filtruje podle jména (včetně příjmení) a podle čísla a po jeho vymazání se znovu zobrazí všechny kontakty.
+
+- Přijatá vizitka kontaktu: kontextová nabídka se zobrazením jména a čísla, kopírováním čísla klávesou Ctrl+C a zahájením chatu. Když vizitka obsahuje více než jedno číslo, WinZapp se zeptá, které použít.
+
+VYLEPŠENÍ
+
+- Dokumenty mohou mít nyní až 2 GB, což je skutečný limit WhatsAppu. WinZapp je dřív bezdůvodně zastavil na 1 GB. Fotky, videa a zvuky zůstávají na 1 GB, což je limit WhatsAppu pro ně.
+
+- Přírůstková synchronizace chatů. Spuštění aplikace a obnovení jsou mnohem rychlejší a WinZapp oznámí, kdy aktualizace začíná a kdy končí.
+
+- Seznam chatů je mnohem rychlejší. Nová zpráva nebo potvrzení o doručení aktualizuje jen tento jeden řádek místo přestavby celého seznamu. V praxi odečítač obrazovky čte znovu mnohem méně.
+
+- Akce se zprávou také aktualizují jen řádek této zprávy a úprava zprávy už nezamrzá rozhraní.
+
+- Oznámení respektují Asistenta soustředění ve Windows.
+
+- Skupiny: upozornění, že zprávy smějí posílat jen správci, přičemž pole zprávy je nastavené jen pro čtení. Dialog přidání člena zobrazuje jména místo čísel a hlásí, koho se nepodařilo přidat.
+
+- Připojení kontaktu: seznam neobsahuje duplicity, je seřazený a už nezobrazuje nerozpoznané položky.
+
+- Zvuk: soubory OGG, které aplikace nedokázala dekódovat, se nyní automaticky převedou a odesílání souborů WAV funguje.
+
+OPRAVY
+
+- Relace ukončená WhatsAppem: WinZapp to nyní hned oznámí a otevře párování, místo aby vás nechal v seznamu chatů a dokola opakoval, že QR kód byl aktualizován. Když na obrazovce párování nikdo není, relace se zavře, místo aby se donekonečna žádalo WhatsApp o nový kód — takový nekonečný proud žádostí mohl vést k zablokování účtu — a WinZapp nahlas oznámí, že relaci zavřel a že se musíte připojit znovu.
+
+- Nepřečtené: už přečtené zprávy se nevracejí jako nové, chat přečtený v telefonu se respektuje a otevřený chat už neztrácí svůj počet.
+
+- Oddělovač nepřečtených a vaše pozice čtení se už neztrácejí během čtení. Otevřený chat se pravidelně přestavoval, což přerušovalo odečítač obrazovky uprostřed věty.
+
+- Relace: zavření a opětovné otevření WinZappu už nevyžaduje nové spárování. Vypnutí nyní před zavřením počká na zapsání relace.
+
+- Párování: když WhatsApp kód odmítne, zobrazí se skutečný důvod a aktualizace serveru už nepřeruší probíhající párování.
+
+- Automatické aktualizace opět fungují, když je aplikace nainstalovaná ve složce s diakritikou nebo jinými zvláštními znaky.
+
+- Soukromí: aplikace už nezapisuje obsah zpráv ani přihlašovací údaje do souboru protokolu.
+
+- Odesílání: zrušení zprávy, která už byla odeslána, je nyní jasně vysvětleno a velká odesílání se už cestou neztrácejí.
+
+- Videa bez uvedené délky už nezobrazují „0 sekund“.
+
+- První zpráva od kontaktu už po otevření chatu nezmizí.
+
+- Přístupnost: zkratka pro emoji se nyní hlásí odečítači obrazovky, Alt+T uvnitř chatu opět funguje a řeč už není přerušována každým potvrzením o doručení.
+
+- Synchronizace se už nespouští stále dokola. Stačil jediný chat, který WhatsApp nerozpoznává a který nikdy nebyl skutečným chatem, aby WinZapp nabyl dojmu, že se synchronizace nikdy nedokončila: začínala znovu od začátku každých pár minut a pokaždé to oznámila, i když už bylo všechno načteno.
+
+- Rychlé obnovení chatů už nepřeskakuje chaty, které dostaly nové zprávy. Zůstávaly na starém obsahu, dokud jste nestiskli F5 a nesynchronizovali vše, což zcela mařilo smysl rychlejšího obnovení.
+
+- WinZapp nyní zná datum vypršení verze WhatsApp Web, kterou používá. Když vyprší, stáhne tu, kterou WhatsApp právě poskytuje, místo aby trval na verzi, která už není přijímána. Právě to zastavovalo synchronizaci, nechávalo seznam chatů prázdný a končilo tím, že vás WhatsApp odebral z propojených zařízení.
+
+- První párovací kód po přerušeném připojení už neselhává. WinZapp si žádal o kódy sám, na pozadí, dokud WhatsApp neodmítl pro příliš mnoho žádostí; nyní mezi žádostmi čeká a když WhatsApp přesto odmítne, zpráva vysvětlí proč, místo aby ukázala interní chybu.
+
+- Filtr médií „Nestažené / odkazy“ uváděl hlasové zprávy, které už v počítači byly, včetně těch, které jste přehráli v aplikaci.
+
+- Dokument, který odešlete, nyní zobrazuje svou velikost hned, jak se objeví v seznamu zpráv, stejně jako to už dělaly přijaté.
+
+- WinZapp nyní dává přednost stabilní verzi WhatsApp Web před alfa verzí, jsou-li dostupné obě — používání alfa verze způsobilo, že zařízení bylo několik hodin po spárování odpárováno. Úvodní synchronizace je také tolerantnější k pomalosti, než usoudí, že připojení nefunguje.
+
+- Chat „Zprávy sobě“ už nezobrazuje potvrzení o doručení a přečtení ani značku „přehráno“ u zvuků — v chatu se sebou samými nedávají smysl.
+
+- „Smazat pro všechny“ v chatu „Zprávy sobě“ nyní skutečně funguje. Zpráva dřív zmizela jen místně a při další synchronizaci se vrátila.
+
+- Alt+2, Alt+3 a Ctrl+W bez otevřeného chatu nyní řeknou „Není otevřený žádný chat“, místo aby neudělaly nic.
+
+- Alt+2 v prázdném chatu řekne „Tento chat je prázdný“, místo aby mlčelo.
+
+- Seznam chatů se vrací na řádek, na kterém skutečně byl fokus, a ne vždy na chat, který byl otevřený.
+
+- Oddělovač nepřečtených už nemizí ani neukazuje špatný počet, když je aplikace minimalizovaná do oznamovací oblasti s otevřeným chatem.
+
+- Archivovaný chat se už nahlas neohlašuje, když přijde nová zpráva, zatímco je aplikace v popředí.
+
+- Přehrávání hlasových zpráv za sebou už nečte celý předchozí řádek nahlas přes nový.
+
+- Možnost ztišit odečítač obrazovky během nahrávání zvuku nyní zastaví oznámení u zdroje, místo aby se ho pokoušela zrušit poté, co už začalo.
+
+- Přidání nového kontaktu přes WinZapp mohlo zdvojit chat a nechat jeho první zprávu trvale uvízlou jako „nepotvrzenou“, kdykoli WhatsApp rozpoznal to číslo v jiném formátu (např. s devátou číslicí nebo bez ní).
+
+- Název skupiny změněný ve WhatsAppu se nyní ve WinZappu projeví, i při opětovné synchronizaci klávesou F5. Dřív se starý název nikdy nenahradil.
+
+- Přepnutí zařízení pro výstup zvuku v Nastavení během přehrávání zvuku mohlo způsobit, že první pokus o přehrání jiného zvuku tiše selhal; nyní se přehraje hned napoprvé.
+
+- Odpojení přes Soubor > Odpojit už znovu nepřehrává zvuky „připojeno“ a „synchronizace zahájena“ ani se nepokouší připojit samo — účet zůstane řádně odpojený.
+
+- Protokol instalátoru aktualizace je nyní uvnitř složky protokolů samotného účtu (vedle log.log a shutdown_audit.log), místo aby ležel volně v programové složce.
+
+- Neonize, odesílání souborů: průběh odesílání už od začátku neukazuje 100 %. Dříve se počítalo jen zkopírování souboru do místního motoru, které je okamžité; nyní sleduje skutečné odesílání do WhatsAppu.
+
+- Popisy pomocí AI z místního modelu (Ollama, LM Studio): fotka nebo nálepka už nekončí chybou „nepodařilo se získat platnou odpověď od poskytovatele“, když model před odpovědí přemýšlí (přemýšlení spotřebovalo místo určené pro odpověď), a prázdná odpověď se automaticky zkusí ještě jednou, takže už nemusíte zkoušet ručně.
+
+- Překlad zpráv pomocí místního modelu (Ollama, LM Studio): když model nevrátí použitelnou odpověď, WinZapp to nyní sám zkusí ještě jednou, místo aby skončil chybou „nepodařilo se získat platnou odpověď od poskytovatele“.

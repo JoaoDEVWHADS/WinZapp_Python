@@ -121,6 +121,9 @@ class _MainWindow:
     def output(self, text, interrupt=False):
         self.spoken.append(text)
 
+    def play_edit_saved_sound(self, remote_jid):
+        pass
+
     def edit_message(self, remote_jid, message_id, new_text, mentioned_jids=None):
         return self.edit_result
 
@@ -140,6 +143,12 @@ class _Panel:
     _send_message_edit = ConversationsPanel._send_message_edit
     _rollback_message_edit = ConversationsPanel._rollback_message_edit
     _message_own_links = ConversationsPanel._message_own_links
+
+    def _persist_message_local_flag(self, jid, msg):
+        # What ConversationsPanel writes to the messages table (issue 1098).
+        self.persisted = getattr(self, "persisted", [])
+        self.persisted.append((jid, msg.get("key", {}).get("id"),
+                               copy.deepcopy(msg.get("message"))))
 
     def __init__(self, messages, edit_result=True, records=None, focused=-1):
         self._sorted_messages = messages
@@ -173,7 +182,7 @@ class _Panel:
     def _build_mention_payload(self, text):
         return text, None
 
-    def _render_message_line(self, msg, index=None, total=None, include_quoted_preview=True):
+    def _render_message_line(self, msg, index=None, total=None, include_quoted_preview=True, **_kw):
         body = msg.get("message") or {}
         return body.get("conversation") or (body.get("extendedTextMessage") or {}).get("text", "")
 
@@ -238,6 +247,24 @@ class TestRefusedEditIsRolledBack:
         assert "_edited" not in msg
         assert panel.messages_list.texts[0] == "antes"
         assert panel.main_window.spoken == ["edit_message_failed"]
+
+    def test_the_edit_reaches_the_messages_table(self):
+        """Issue 1098: _schedule_save() writes chat metadata only, and opening a
+        chat reloads its messages from the table, so an edit that was not
+        written there came back as the original text after leaving the chat."""
+        panel = _Panel([_own(60)], edit_result=True)
+
+        panel._apply_message_edit("depois", "grupo@g.us")
+
+        assert panel.persisted == [("grupo@g.us", "m1", {"conversation": "depois"})]
+
+    def test_a_refusal_writes_the_restored_row_too(self):
+        panel = _Panel([_own(60)], edit_result=False)
+
+        panel._apply_message_edit("depois", "grupo@g.us")
+
+        assert panel.persisted[0][2] == {"conversation": "depois"}
+        assert panel.persisted[-1] == ("grupo@g.us", "m1", {"conversation": "antes"})
 
     def test_a_success_keeps_the_edit_and_says_nothing(self):
         panel = _Panel([_own(60)], edit_result=True)

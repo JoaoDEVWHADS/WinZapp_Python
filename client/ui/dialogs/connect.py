@@ -16,11 +16,12 @@ import json
 import base64
 from io import BytesIO
 from countries import get_countries, get_default_country_index
-from core.combo_search import bind_incremental_search
 from core import app_restart, connection_engine, neonize_bridge_process
 from ui.dialogs import connect_engine, connect_history
+from ui.dialogs.connect_dialog_placement import bring_to_front, connection_dialog_parent
 from core import qr_geometry
 import logging
+from core.type_ahead_controls import TypeAheadComboBox
 
 
 def _resolve_protected_edit(
@@ -104,6 +105,33 @@ def pairing_startup_settled(data) -> bool:
         return True
     return (status in _PAIRING_STARTUP_READY_STATUSES
             or status in _PAIRING_STARTUP_DEAD_STATUSES)
+
+
+def layout_pairing_controls(window, instructions, label, field, cancel):
+    """Lay the pairing-code window out in reading order: instructions, the
+    code's label, the code, Cancel. Without a sizer every control sat at the
+    window's origin, drawn on top of each other, and the instructions' "the
+    pairing code below" pointed at nothing below."""
+    sizer = wx.BoxSizer(wx.VERTICAL)
+    sizer.Add(instructions, 0, wx.ALL | wx.EXPAND, 10)
+    instructions.Wrap(380)
+    sizer.Add(label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
+    sizer.Add(field, 0, wx.ALL | wx.EXPAND, 10)
+    sizer.Add(cancel, 0, wx.ALL | wx.ALIGN_CENTER_HORIZONTAL, 10)
+    window.SetSizerAndFit(sizer)
+    window.SetMinSize(window.GetSize())
+    return sizer
+
+
+def pairing_was_accepted(private_info: dict, token: str) -> bool:
+    """Did the phone accept the pairing of the session this token names?
+
+    Set by WebSocketClient.on_wpp_pairing_accepted() from the server's
+    `pairing-accepted` event. Keyed by session, so a token for any other
+    session — a later pairing attempt, a different account — gets no benefit.
+    """
+    session = (token or "").split(":")[0]
+    return bool(session) and private_info.get("link_accepted_session") == session
 
 
 class Connect:
@@ -298,7 +326,12 @@ class Connect:
             )
             headers = {"Authorization": f"Bearer {_bearer}", "Content-Type": "application/json"}
             check_resp = api_get(check_url, headers=headers, timeout=5)
-            is_paired = private_info.get("paired", False)
+            # A session whose pairing the phone accepted is a paired one, even
+            # when session-logged never came: wiping it discards a device the
+            # phone lists as linked.
+            is_paired = private_info.get("paired", False) or pairing_was_accepted(
+                private_info, token
+            )
             if check_resp.status_code in (401, 403):
                 logging.warning("[check_connection_status] check-connection-session returned unauthorized (HTTP %s).", check_resp.status_code)
                 if is_paired:
@@ -535,7 +568,13 @@ class Connect:
         # official WhatsApp Web/Desktop layout) — users coming from there are
         # used to finding the QR-CODE on the right, with instructions on the
         # left, rather than centered below the text.
-        self.connection_dial = wx.Dialog(None, title=self.i18n.t("connect_phone").format(app_name=self.main_window.app_name), size=(640, 480))
+        # Owned by the main window when that is on screen, so it cannot stay
+        # behind it after File > Disconnect (connect_dialog_placement.py).
+        self.connection_dial = wx.Dialog(
+            connection_dialog_parent(self.main_window),
+            title=self.i18n.t("connect_phone").format(app_name=self.main_window.app_name),
+            size=(640, 480),
+        )
 
         # QR-CODE Panel
         self.qrcode_panel = wx.Panel(self.connection_dial)
@@ -575,7 +614,7 @@ class Connect:
             self.phone_panel, label=self.i18n.t("country_label")
         )
         self._countries = get_countries(self.i18n.language)
-        self.country_combo = wx.ComboBox(
+        self.country_combo = TypeAheadComboBox(
             self.phone_panel,
             style=wx.CB_READONLY,
             choices=[c[0] for c in self._countries],
@@ -589,13 +628,7 @@ class Connect:
         default_idx = get_default_country_index(self._countries, self.i18n.language)
         self.country_combo.SetSelection(default_idx)
         self._current_dial_code = self._countries[default_idx][1]
-        # Routed through bind_incremental_search()'s on_select rather than
-        # a direct Bind(wx.EVT_COMBOBOX, ...) — see that function's own
-        # docstring: wx calls every handler bound to the same event on the
-        # same control regardless of Skip(), so a separately-bound handler
-        # here would react to the search's momentarily-wrong native jump
-        # before it gets corrected on a multi-character search.
-        bind_incremental_search(self.country_combo, on_select=self.on_country_changed)
+        self.country_combo.Bind(wx.EVT_COMBOBOX, self.on_country_changed)
 
         # ── Phone number field ────────────────────────────────────────────
         self.phone_number_label = wx.StaticText(
@@ -666,6 +699,8 @@ class Connect:
         # screen's top-left corner — instead of where the user is looking,
         # which is part of why the QR-code was reported as hard to find/scan.
         self.connection_dial.CentreOnScreen()
+        # Runs inside the modal loop, once the dialog is up.
+        wx.CallAfter(bring_to_front, self.connection_dial)
 
         logging.info("[show_connection_dial] Entering connection_dial modal loop.")
         if hasattr(self.main_window, "play_startup_sound"):
@@ -1905,6 +1940,10 @@ class Connect:
         self.pairing_code_field = wx.TextCtrl(self.pairing_dial, style=wx.TE_CENTER | wx.TE_READONLY | wx.TE_DONTWRAP, value=pairing_code)
         self.cancel_btn = wx.Button(self.pairing_dial, label=self.i18n.t("cancel_pairing"))
         self.cancel_btn.Bind(wx.EVT_BUTTON, self.on_cancel_pairing)
+
+        layout_pairing_controls(self.pairing_dial, self.pairing_instructions,
+                                self.pairing_code_label, self.pairing_code_field,
+                                self.cancel_btn)
 
         self.pairing_dial.CentreOnParent()
 

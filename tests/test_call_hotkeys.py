@@ -218,6 +218,17 @@ class TestTheSavedKeys:
         general = {"global_hotkey": {"vk": 0x57, "mod": 0x0003}}
         assert call_hotkey_setting(general, "call_answer_hotkey") == CALL_ANSWER_HOTKEY
 
+    def test_a_key_with_no_shipped_default_is_unbound_until_set(self):
+        assert saved_call_hotkey({}, "virtual_buffer_next_item_hotkey") is None
+        assert saved_call_hotkey(
+            {"virtual_buffer_next_item_hotkey": {"vk": 0x27, "mod": 0x0003}},
+            "virtual_buffer_next_item_hotkey") == (0x27, 0x0003)
+
+    def test_the_windows_key_may_join_ctrl_or_alt(self):
+        assert call_hotkey_is_valid({"vk": 87, "mod": 0x0008 | 0x0002})
+        assert call_hotkey_is_valid({"vk": 65, "mod": 0x0008 | 0x0001})
+        assert not call_hotkey_is_valid({"vk": 87, "mod": 0x0008})
+
     def test_every_shipped_key_is_valid(self):
         for vk, mod in CALL_HOTKEY_DEFAULTS.values():
             assert call_hotkey_is_valid({"vk": vk, "mod": mod})
@@ -591,6 +602,9 @@ def test_shutdown_releases_the_call_keys_before_stopping_anything():
 
         def _stop_wpp_server(self):
             order.append("stop server")
+
+        def _stop_default_output_follow(self):
+            order.append("stop default-output watcher")
 
         def _flush_pending_debounced_saves(self):
             pass

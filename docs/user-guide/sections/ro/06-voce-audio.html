@@ -1,0 +1,58 @@
+<!--nav: 🎙️ Mesaje vocale și audio-->
+<p class="lead">Înregistrează, ascultă și trimite mesaje vocale și controlează redarea fără a ieși din conversație.</p>
+
+<h3>Înregistrare</h3>
+<table class="field-table">
+  <tr><th>Comandă rapidă</th><th>Acțiune</th></tr>
+  <tr><td class="field-name">Ctrl+R</td><td>Înregistrați mesajul vocal</td></tr>
+  <tr><td class="field-name">Ctrl+Shift+P</td><td>Întrerupe și reia înregistrarea</td></tr>
+  <tr><td class="field-name">Ctrl+P</td><td>Ascultă ce s-a înregistrat cât înregistrarea este întreruptă</td></tr>
+  <tr><td class="field-name">Ctrl+Shift+D</td><td>Renunță la înregistrare</td></tr>
+  <tr><td class="field-name">Ctrl+Shift+H</td><td>Înregistrați microfonul și sunetul computerului</td></tr>
+</table>
+<p>În setările audio, la redare, poți alege dacă începerea unei înregistrări la microfon pune pe pauză mesajul vocal pe care îl asculți. Opțiunea este activată implicit. Poți relua manual redarea din același loc.</p>
+<ul>
+  <li><strong>Canalele de înregistrare a mesajelor vocale:</strong> Există un singur buton de înregistrare. În Setări &gt; Audio, "Canalele de înregistrare a mesajelor vocale" oferă "Automat (folosește canalele dispozitivului)" (implicit), "Mono (combină stânga și dreapta)" și "Stereo (dacă este disponibil)". Automat și Stereo păstrează două canale când dispozitivul le acceptă și folosesc mono în caz contrar. Mono calculează media canalelor stâng și drept: alege-l pentru un microfon conectat doar la INPUT 1 sau INPUT 2 al unei interfețe audio. Cu o singură intrare activă, volumul scade după combinare și nu se aplică amplificare automată. În modul Automat, o înregistrare cu un canal complet fără semnal este trimisă mono, din canalul cu sunet. Alegerea se fixează la începutul înregistrării și se aplică și la ascultarea în pauză. Nu afectează apelurile sau înregistrarea microfonului împreună cu sunetul calculatorului. Mesajele vocale stereo sunt redate și pe iPhone.</li>
+  <li><strong>Microfon + sunetul calculatorului:</strong> înregistrează într-un singur mesaj vocea ta și ce redă calculatorul (un videoclip, muzică, cititorul de ecran). În timpul înregistrării, două glisoare reglează volumul celorlalte sunete și al NVDA (fără NVDA, al doilea este dezactivat); se aplică doar înregistrării și sunt păstrate pe cont. Înainte de a începe, WinZapp avertizează că tot ce se aude va intra în înregistrare, cu "Nu mai afișați" (opțiunea "Avertizați înainte de înregistrarea sunetului computerului" readuce avertismentul). Dacă WinZapp se blochează o secundă sau două (computer lent sau ocupat), sunetul din acel moment este omis, iar înregistrarea continuă. Înregistrarea este trimisă ca mesaj vocal, în stereo când ambele canale poartă sunet.</li>
+  <li>Anunțurile înregistrării pot fi reduse la tăcere; cititorul de ecran nu începe să spună "Trimite fișierele" înainte de a fi întrerupt.</li>
+  <li><strong>Reducerea zgomotului microfonului:</strong> cu „Activează reducerea zgomotului microfonului” bifat în Setări &gt; Audio, deschideți setările reductorului de zgomot și alegeți motorul (neuronal sau de bază), momentul procesării (în timpul înregistrării sau la trimitere) și ce se întâmplă dacă reducerea neuronală eșuează. Modelul neuronal se descarcă o singură dată din setările reductorului de zgomot. Când bifați această opțiune și modelul neuronal nu a fost încă descărcat, WinZapp oferă imediat descărcarea lui.</li>
+  <li>Microfonul și difuzorul folosite se află în Setări &gt; Audio.</li>
+  <li>Cu Neonize, mesajul vocal este livrat și contactelor de pe Android.</li>
+  <li>Dacă biblioteca de tipuri de fișiere a computerului (libmagic) nu se încarcă, Neonize recunoaște tipul chiar din fișier, iar mesajul vocal pleacă normal.</li>
+  <li>Mesajele vocale mono sunt înregistrate implicit la 64 kbps, iar cele stereo la 128 kbps. În Setări &gt; Audio, "Rata de biți a mesajelor vocale (kbps)" (mono) și "Rata de biți a mesajelor vocale stereo (kbps)" permit alegerea între 32 și 256 kbps.</li>
+</ul>
+
+<h3>Dictarea în mesaj</h3>
+<table class="field-table">
+  <tr><th>Comandă rapidă</th><th>Acțiune</th></tr>
+  <tr><td class="field-name">Ctrl+Shift+J</td><td>Începe dictarea în câmpul mesajului; apăsați din nou pentru a opri și a insera textul</td></tr>
+</table>
+<p>În câmpul mesajului, apăsați <kbd>Ctrl+Shift+J</kbd> pentru a dicta: sunetul înregistrării vocale anunță că ascultă, vorbiți, iar aceeași tastă oprește. Vorbirea este transcrisă pe acest computer, cu transcrierea locală Whisper pe care ați configurat-o deja (se aplică vocabularul și alegerile de limbă), iar textul intră la poziția cursorului din mesaj; dacă este selectat text, acesta este înlocuit, iar <kbd>Ctrl+Z</kbd> îl readuce. WinZapp citește ce a fost inserat (doar primele cuvinte, când este lung), iar focalizarea rămâne în câmp. Mesajul nu este trimis niciodată de la sine, sunetul nu este salvat și nici trimis nicăieri, iar nimic nu este descărcat: dacă nu există un model pregătit, WinZapp spune motivul. Cât timp ascultă, se aplică și opțiunea care oprește vocea WinZapp în timpul înregistrărilor. Apăsarea tastei în timp ce se deschide sau transcrie anulează dictarea, la fel și părăsirea conversației. Dictarea nu începe în timpul înregistrării unui mesaj vocal sau al unui apel (și spune acest lucru), iar un mesaj vocal nu începe cât timp dictați. O dictare durează până la 5 minute. Puteți schimba tasta în fila Comenzi rapide din Setări.</p>
+
+<h3>Ascultare</h3>
+<ul>
+  <li>La mesajele vocale și audio, <strong>Enter</strong> sau <strong>Spațiu</strong> redau și întrerup. În Setări &gt; Audio poți distinge mesajele vocale de fișierele audio.</li>
+  <li><strong>Viteză:</strong> Alt+, încetinește, iar Alt+. accelerează. Viteza implicită se stabilește în Setări &gt; Audio &gt; Redare audio.</li>
+  <li><strong>Progres:</strong> Când cursorul de progres are focalizarea, cititorul de ecran citește poziția ca o propoziție completă în limba ta, de exemplu „1 minut și 40 de secunde din 2 minute și 29 de secunde” sau „5 minute din 1 oră, 4 minute și 19 secunde”, cu singularul și pluralul corecte și fără părțile zero. Se actualizează când derulezi, cu cursorul sau cu tastatura.</li>
+  <li><strong>Avans și revenire:</strong> Shift+Săgeată dreapta/stânga mută cu 5 secunde; Shift+Page Down/Up mută cu 1 minut; Shift+Home și Shift+End merg la începutul și sfârșitul a ceea ce se redă.</li>
+  <li>Mesajele vocale următoare se redau în secvență, dacă nu debifați "Redă automat mesajele vocale în secvență" în Setări &gt; Interfața utilizatorului. În timpul secvenței, rândul cu focalizarea așteaptă să-și actualizeze starea, astfel încât cititorul de ecran să nu vorbească peste audio.</li>
+  <li><strong>Ctrl+Alt+Shift+P</strong> întrerupe sau reia audio-ul care se redă, din orice panou.</li>
+  <li>Dacă dispozitivul de ieșire se schimbă (căștile sunt scoase, de exemplu), WinZapp trece pe dispozitivul implicit și anunță acest lucru o singură dată prin voce. Dispozitivul ales în Setări este păstrat și folosit din nou imediat ce este conectat, inclusiv când nu era conectat la pornirea WinZapp.</li>
+  <li>Dacă placa de sunet nu este disponibilă (de exemplu, când calculatorul se trezește), WinZapp încearcă să restabilească ieșirea audio când o redare eșuează; dacă tot nu poate reda, anunță prin cititorul de ecran.</li>
+  <li>În setări există o opțiune pentru a nu marca audio-ul ca redat.</li>
+</ul>
+
+<h3>Schimbarea dispozitivului audio pe loc</h3>
+<p>Ctrl+Alt+Shift+H deschide lista dispozitivelor de redare, iar Ctrl+Alt+Shift+G pe cea a dispozitivelor de înregistrare, numerotate de la 1 la 0: apasă numărul pentru a schimba imediat sau folosește săgețile și Enter. Schimbarea se aplică sunetelor, mesajelor vocale și apelurilor (un apel în curs se schimbă fără să se întrerupă), în toate conturile deschise, până închizi WinZapp. Dispozitivele alese în setări nu se schimbă.</p>
+
+<p>Activează reducerea zgomotului microfonului în Setări &gt; Audio. Deschide setările reducerii pentru a descărca modelul o singură dată, a alege procesorul (CPU, CUDA 12/13 pe Windows sau CoreML pe Mac) și a gestiona componentele necesare. Sunetul este procesat pe computer. În aceeași fereastră alege motorul, momentul și acțiunea în caz de eșec:</p>
+<dl>
+  <dt>Motor de reducere a zgomotului</dt><dd>Neural / Medie (SpeexDSP) / Ușoară (WebRTC) / De bază (poartă de zgomot)</dd>
+  <dt>Procesați mesajele vocale</dt><dd>La trimitere / În timpul înregistrării</dd>
+  <dt>Când reducerea zgomotului eșuează</dt><dd>Trimite cu reducerea de bază a zgomotului (implicit) / Păstrați mesajul vocal în așteptare pentru a încerca să-l trimiteți din nou</dd>
+</dl>
+<p>Păstrați procesarea la trimitere, implicită, sau alege procesarea în fundal în timpul înregistrării. Aceasta este disponibilă numai cu CPU sau calea CoreML din program. Alegerea CUDA dezactivează această opțiune și folosește procesarea la trimitere; nu există procesare CUDA în timpul înregistrării. Calea CoreML în timpul înregistrării nu a fost validată în utilizare reală. Dacă procesarea neurală eșuează, implicit mesajul este trimis cu reducerea de bază. Alege păstrarea în așteptare pentru a salva mesajul: reîncearcă manual din meniul contextual sau alege explicit "Trimite fără reducerea zgomotului".</p>
+
+<h3>Dispozitivul implicit și înregistrările</h3>
+<p>Sunetele și apelurile setate pe „implicit de sistem” urmează acum dispozitivul de redare implicit din Windows: când conectați căștile pe care Windows le face implicite, sunetele WinZapp și sunetul apelului trec pe ele, ca la celelalte programe.</p>
+<p>Cât timp înregistrați sunet (un mesaj vocal sau microfonul cu sunetul computerului), sincronizarea periodică în fundal, parcurgerea istoricului și descărcările de fișiere media sunt suspendate, ca și în timpul unui apel, pentru ca un computer ocupat să nu taie înregistrarea în bucăți.</p>

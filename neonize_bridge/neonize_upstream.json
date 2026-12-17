@@ -12,12 +12,17 @@
         "version": "0.10.0",
         "commit": "0a17277637df391ff4af9395bfa09abc236aa597",
         "approved_on": "2026-11-08"
+      },
+      {
+        "version": "0.12.4",
+        "commit": "a8c9a68d1b3d3d7e8023119ca4115bfc9a53686f",
+        "approved_on": "2026-11-20"
       }
     ]
   },
   "whatsmeow": {
     "module": "go.mau.fi/whatsmeow",
-    "version": "v0.0.0-20260921121126-35ae40906e74"
+    "version": "v0.0.0-20261116172437-19d61352436f"
   },
   "meowcaller": {
     "repository": "https://github.com/purpshell/meowcaller.git",
@@ -31,6 +36,12 @@
     },
     "protoc_gen_go": "v1.36.12",
     "mypy_protobuf": "5.1.0"
+  },
+  "protoc_platforms": {
+    "osx-aarch_64": "2c7e92b8b578916937df132b3032e2e8e6c170862ecf7a8333094a6f3d03650c",
+    "osx-x86_64": "ab124429c1f49951f03b6c0c0e911fec04e2c7c20de5c935e0cde7353bbd016c",
+    "linux-x86_64": "af27ea66cd26938fe48587804ca7d4817457a08350021a1c6e23a27ccc8c6904",
+    "linux-aarch_64": "31c5e9e3c7bf013cf41fb97765ee255c140024a6b175b6cc9b64beddd7c23ba7"
   },
   "release": null
 }

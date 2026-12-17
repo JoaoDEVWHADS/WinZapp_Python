@@ -39,7 +39,10 @@ you open a matching file; the reasoning is in `docs/traps/` and
    `build_neonize.py` prepares, never site-packages
    (`docs/reference/neonize-build.md`).
 5. **All speech goes through `MainWindow.speak_output`**; plain wx controls
-   only; list mutations inside `Freeze()`/`Thaw()`; titles and rows show
+   only; lists and read-only combos are built with the
+   `core/type_ahead_controls.py` classes (multi-letter type-ahead), except lists of
+   messages; list
+   mutations inside `Freeze()`/`Thaw()`; titles and rows show
    names, never raw JIDs. Skill: `accessible-ui`. **A new module holding a
    window, page or panel reached from Settings goes into `FILES` of
    `tests/settings_controls.py`** (hand-kept; every other window is found by
@@ -104,22 +107,31 @@ uv run translations-check               # release-ready catalog validation
   session (rule 7).
 - **A changelog item is owed to the usage guide too.**
   `tests/test_user_guide_coverage.py` fails while an item of the unreleased
-  version in `client/changelog_pt-BR.txt` is not in `docs/user-guide/cobertura.json`.
-  Describe the feature in `docs/user-guide/secoes/<every locale>/` (a bug fix
+  version in `client/changelog_pt-BR.txt` is not in `docs/user-guide/coverage.json`.
+  Describe the feature in `docs/user-guide/sections/<every locale>/` (a bug fix
   the guide already describes needs no text), add an "unreleased" row to each
-  `99-registro.html`, then `python docs/user-guide/verificar_guia.py . --registrar`
-  and `python docs/user-guide/gerar_guia.py .` (it writes the git-ignored
+  `99-*.html` (file names are in each guide's own language), then `python docs/user-guide/verify_guide.py . --registrar`
+  and `python docs/user-guide/generate_guide.py .` (it writes the git-ignored
   `client/data/help_guide/`: `git add -f`). Shortcut tables come from the
   catalog; a new catalog scope needs a title in `docs/user-guide/i18n/<locale>.json`.
-  Process: `docs/user-guide/PROCESSO.md`.
+  Process: `docs/user-guide/PROCESS.md`.
 - A dependency change goes into `pyproject.toml` and `requirements.txt`, then
   `uv lock` (`tests/test_requirements_in_sync.py`).
+- **Never commit compiled or cache files** (`__pycache__/`, `*.pyc`, `*.pyo`,
+  tool caches, `build/`, `dist/`). Before committing, look at `git status` and
+  `git ls-files "*.pyc" "*.pyo"`; if such a file is tracked, untrack it with
+  `git rm -r --cached` (the copy on disk stays) and, if `.gitignore` does not
+  cover it, add it there in the same change. `.gitignore` alone does nothing
+  for a file already tracked. What is committed on purpose stays: the vendored
+  libraries, the compiled `.mo` catalogs and `client/data/help_guide/`.
+  `tests/test_no_bytecode_tracked.py` checks the bytecode part.
 - `client/api/` and `client/node/` are git-ignored and must exist before
   building. The Node version lives in `client/node_download_config.py`.
   Details: `docs/reference/build-and-setup.md`.
 - The Neonize bridge's neonize (DLL included) is built from source:
   `neonize_bridge\.venv\Scripts\python.exe neonize_bridge\build_neonize.py all --install`
-  (Go + 64-bit MinGW gcc; close WinZapp first). Approved upstream release in
+  (Go + 64-bit MinGW gcc; close WinZapp first). On macOS the same script
+  builds the dylib (`docs/reference/neonize-build.md`, "macOS"). Approved upstream release in
   `neonize_bridge/neonize_upstream.json`; CI: `.github/workflows/neonize-dll.yml`.
 - `macos/` is a Mac-only layer the Windows build never runs; what it asks of
   a Windows change: `docs/reference/macos.md`.
@@ -138,7 +150,9 @@ uv run translations-check               # release-ready catalog validation
   `client/core/wppconnect_wa_js_patch.py`, patches `@wppconnect/wa-js`'s
   bundle, the script injected into the WhatsApp Web page; a seventh,
   `client/core/wppconnect_newsletter_chat_patch.py`, patches the same bundle
-  so a post to a channel finds the channel's chat and its send job.
+  so a post to a channel finds the channel's chat and its send job; an
+  eighth, `client/core/wppconnect_wa_js_loader_patch.py`, keeps wa-js's
+  module loader from saturating WhatsApp Web's login-only page (no QR code).
 - **`neonize_bridge/neonize_patches/`** — WinZapp's patches on official
   neonize, whatsmeow and meowcaller (the Neonize engine's DLL);
   `build_neonize.py` applies them and builds into the git-ignored

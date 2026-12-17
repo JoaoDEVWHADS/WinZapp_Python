@@ -5,6 +5,12 @@ option (wpp_custom_api).
 
 Usage:  .venv\\Scripts\\python server.py [--port 6300] [--folder data]
 """
+import bridge_arch
+bridge_arch.prepare()    # before anything imports neonize
+import startup_trace
+startup_trace.mark("imports begin (" + startup_trace.describe() + ")")
+startup_trace.watch(25)   # a start stuck for 25 s dumps where, once (cancelled when the app is made)
+
 import argparse
 import asyncio
 import base64
@@ -21,15 +27,18 @@ from aiohttp import web
 
 import audio_message
 import media_probe
+import poll_settings
 import send_log
 import channels
 import administration
 import authentication
+import call_links
 import call_media
 import calls
 import session_lifecycle
 import video_message
 import comments
+import enc_secrets
 import comment_routes
 import inputs
 import legacy_layout
@@ -37,12 +46,16 @@ import loop_watch
 import ongoing_calls
 import quote_fallback
 import receipt_ids
+import status_viewers
+import synthetic_ack
 import undecryptable
 import group_events
 import events
+import scheduled_messages
 import contact_events
 import block_events
 import privacy_events
+import media_placeholder
 import media_retry
 import offline_sync
 import app_state_mirror
@@ -54,6 +67,7 @@ import chat_listing
 import chats
 import chat_aliases
 import chat_archive
+import chat_actions
 import chat_timers
 import read_receipts
 import phone_chat_delete
@@ -61,7 +75,10 @@ import chat_remaining
 import groups
 import groups_extra
 import history_progress
+import history_resume
 import older_history
+import omitted_history
+import recent_conversations
 import call_invites
 import channels_panel
 import channel_events
@@ -76,6 +93,7 @@ import commerce_routes
 import profile_privacy
 import presence
 import pairing_history
+import key_health
 import pairing_repair
 import group_receipts
 import message_rules
@@ -120,10 +138,8 @@ def device_props(days):
         props.historySyncConfig.fullSyncSizeMbLimit = 102400
         props.historySyncConfig.storageQuotaMb = 102400
     else:
-        # said outright: neonize merges these into one DeviceProps for the
-        # whole process, and an earlier session's full sync would stay on
         props.requireFullSync = False
-    return props
+    return omitted_history.advertise_omitted_metadata(props)
 
 
 def fix_poll_vote_decryption(client):
@@ -282,8 +298,15 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
     def _reaction_received(self, chat, o, e):
         """True if the message was a reaction (stores it and tells the app)."""
         data = msgmap.reaction(e.Message)
+        reaction_timestamp = 0
         if data is None:
-            return False
+            # a reaction in a community's announcements group is encrypted
+            opened = enc_secrets.open_reaction(self.client, e)
+            if opened is None:
+                return False
+            data, reaction_timestamp = opened[:4], opened[4]
+        else:
+            reaction_timestamp = msgmap.unwrap(e.Message).reactionMessage.senderTimestampMS
         target_id, emoji, key_from_me, participant = data
         chat_w = msgmap.jid_wpp(chat)
         group = chat_w.endswith("@g.us")
@@ -294,7 +317,6 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
         self.db.react(target_id, who, emoji, ts)
         target_serial = self.target_serial(chat_w, group, target_id, i_reacted,
                                            key_from_me, participant)
-        reaction_timestamp = msgmap.unwrap(e.Message).reactionMessage.senderTimestampMS
         self.emit("onreactionmessage", socket_events.reaction_message(
             self.name, chat_w, e.Info.ID, i_reacted, sender_w, target_serial,
             emoji, reaction_timestamp or e.Info.Timestamp,
@@ -321,6 +343,24 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
         # has what the bridge saw: empty does not prove there are no stories.
         return {"myStatus": mine, "myStatusReady": bool(mine),
                 "contacts": [{"jid": a, "msgs": ms} for a, ms in by_author.items()]}
+
+    def mark_status_seen(self, status_id):
+        """Sends the READ receipt of someone else's status, which is what makes
+        the phone (and the poster's viewers list) show it as seen. True if it
+        went out."""
+        author = status_viewers.author_to_mark_seen(self.db.wpp_message(status_id))
+        if not author or self.client is None or self.status != "CONNECTED":
+            return False
+        from neonize.utils import build_jid
+        au, _, asrv = msgmap.jid_whatsmeow(author).partition("@")
+        try:
+            self.client.mark_read(status_id, chat=build_jid("status", "broadcast"),
+                                  sender=build_jid(au, asrv),
+                                  receipt=self.receipt_for("status@broadcast", "READ"))
+        except Exception:
+            log.exception("mark status seen")
+            return False
+        return True
 
     def delete_status(self, status_id):
         """Deletes a status of mine for everyone."""
@@ -417,8 +457,17 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
             ts=original["t"], message=new)
         if w is None:
             return True
-        fields = {"body": w.get("body", "")} if w.get("type") == "chat" \
-            else {"caption": w.get("caption", "")}
+        if w.get("type") == "rich_response":
+            # A Meta AI reply streamed as edits (issue #1122): each edit carries
+            # the reply so far. Writing it as a caption (below) kept the first
+            # words forever, and an empty first copy never got its text.
+            fields = {"type": "rich_response", "body": "",
+                      "richResponse": w.get("richResponse") or {"fragments": []},
+                      "unifiedResponse": w.get("unifiedResponse")}
+        elif w.get("type") == "chat":
+            fields = {"body": w.get("body", "")}
+        else:
+            fields = {"caption": w.get("caption", "")}
         timestamp = msgmap.unwrap(e.Message).protocolMessage.timestampMS or e.Info.Timestamp
         edited = self.mark_edited(target, msgmap.jid_wpp(chat), e.Info.ID,
                                   o.IsFromMe, edit_timestamp=timestamp,
@@ -464,19 +513,26 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
                          edit_timestamp=getattr(response, "Timestamp", None), **fields)
         return True
 
-    def message_to_forward(self, serial, keep_voice=False, keep_preview=False):
+    def message_to_forward(self, serial, keep_voice=False, keep_preview=False, fallback=None):
         """The stored message, ready to be sent as forwarded, or None if the
-        type is not supported yet."""
+        type is not supported yet. `fallback`: the client's description of a
+        text message, used only when the store does not hold the message."""
         from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import Message
+        import forwarding
         _, _, mid, _ = self.id_parts(serial)
         original = self.db.wpp_message(mid)
         if original is None:
-            return None
+            original = forwarding.described(fallback)
+            if original is None:
+                log.info("forward: message not in the store and not described as text")
+                return None
+            log.info("forward: text built from the client's description (not stored here)")
         record = self.db.media_record(mid)
         if record:
             msg = Message.FromString(record)
             field = msgmap.media_field(msg)
             if not field:
+                log.info("forward: stored record without a media field")
                 return None
             sub = getattr(msg, field)
             if hasattr(sub, "caption") and original.get("caption"):
@@ -486,8 +542,10 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
             sub.contextInfo.isForwarded = True
             sub.contextInfo.forwardingScore = 1
             return msg
-        import forwarding
-        return forwarding.plain_forward(original, keep_preview)
+        forwarded = forwarding.plain_forward(original, keep_preview)
+        if forwarded is None:
+            log.info("forward: type %r cannot be forwarded yet", original.get("type"))
+        return forwarded
 
     # ------------------------------------------------------------ polls
     def _vote_received(self, o, e):
@@ -566,7 +624,9 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
             voters.append({"sender": sender, "mine": who == "me",
                            "name": name.get("name") or name.get("pushname") or "",
                            "localIds": ids})
-        return {"ok": True, "options": options, "voters": voters}
+        original = self.db.wpp_message(self.id_parts(serial)[2]) or {}
+        return {"ok": True, "options": options, "voters": voters,
+                "hideVoterNames": original.get("pollHideVoterNames") is True}
 
     def vote_in_poll(self, serial, local_ids):
         """Votes (or, with no ids, removes the vote) in a poll."""
@@ -613,12 +673,36 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
         try:
             msg = self.client.build_reaction(
                 build_jid(cu, csrv), build_jid(au.split(":")[0], asrv), mid, emoji)
+            if self.is_known_announcement(conversation):
+                # in a community's announcements group the reaction goes encrypted
+                msg = self.encrypted_reaction(msg, conversation, author_jid, from_me, mid) or msg
             self.client.send_message(build_jid(cu, csrv), msg)
         except Exception:
             log.exception("react")
             return False
         self.db.react(mid, "me", emoji, int(time.time()))
         return True
+
+    def is_known_announcement(self, group):
+        """True when WhatsApp said, within the last minutes, that `group` is a
+        community's announcements group (comment_routes keeps the answer)."""
+        stored = self.__dict__.get("_community_announcements", {}).get(group)
+        return bool(stored and stored[0] and stored[1] > time.monotonic())
+
+    def encrypted_reaction(self, msg, conversation, author, from_me, mid):
+        """`msg` (a plain reaction) as an encrypted one, or None to send it plain."""
+        if not hasattr(self.client, "encrypt_reaction") or not msg.HasField("reactionMessage"):
+            return None
+        # whatsmeow looks the secret up under the sender as it stored it: an own
+        # message may be stored under the account's LID or its number
+        senders = [x for x in (getattr(self, "lid", ""), self.me) if x] if from_me else [author]
+        for sender in senders:
+            info = enc_secrets.root_info(conversation, sender, from_me, mid)
+            sealed = enc_secrets.seal_reaction(self.client, info, msg.reactionMessage.__class__.FromString(
+                msg.reactionMessage.SerializeToString()))
+            if sealed is not None:
+                return sealed
+        return None
 
     def reactions_wpp(self, serial):
         """Response of GET /reactions/<id>: grouped by emoji, in WPPConnect's
@@ -725,6 +809,8 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
             media.start_pump(lambda: self.client is client and self.lifecycle.current(generation))
         threading.Thread(target=self._check_always, daemon=True).start()
         threading.Thread(target=self._copy_always, daemon=True).start()
+        threading.Thread(target=history_resume.watch, args=(self,), daemon=True).start()
+        threading.Thread(target=recent_conversations.watch, args=(self,), daemon=True).start()
         self.flush_pending_reads()      # read notices kept while disconnected
 
     def _on_unlinked(self, generation, c):
@@ -920,7 +1006,7 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
         @cli.event(nev.MessageEv)
         def _message(c, e):
             try:
-                if e.UnavailableRequestID:
+                if e.UnavailableRequestID and not media_placeholder.expected(self, e.Info.ID):
                     undecryptable_tally.recovered()
                 _report_undecryptable()
             except Exception:
@@ -928,6 +1014,9 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
             try:
                 o = e.Info.MessageSource
                 info = e.Info
+                if history_resume.received(self, e.Message, bool(o.IsFromMe)):
+                    return      # the phone's answer to a history block request
+                recent_conversations.received(self, e.Message, bool(o.IsFromMe))
                 chat = jid_text(o.Chat)
                 sender = jid_text(o.Sender)
                 mid = getattr(info, 'ID', None)
@@ -987,6 +1076,16 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
                     if not self.db.revocation(chat, w):
                         _msg_reject("unknown_revocation")
                         return      # unknown original and chat: not a conversation (#762)
+                elif media_placeholder.expected(self, e.Info.ID):
+                    # the phone's copy of a message we asked for (#1242): it is already
+                    # in the app, so only its media record is kept
+                    raw = msgmap.media_record_of(e.Message)
+                    if self.db.wpp_message(e.Info.ID) is not None:
+                        self.db.set_media_record(e.Info.ID, raw)
+                    else:       # the bridge never had it (the app did): store it, quietly
+                        self.db.message(chat, w, raw)
+                    media_placeholder.answers_of(self).deliver(e.Info.ID, e)
+                    return
                 else:
                     self.db.message(chat, w, msgmap.media_record_of(e.Message))
                     if w.get("type") == "event_creation":
@@ -999,7 +1098,7 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
                 except Exception:
                     log.exception("archived chat with a new message")
                 if e.Info.Pushname and not o.IsFromMe:
-                    self.db.contact(jid_text(o.Sender), pushname=e.Info.Pushname)
+                    contact_events.store_nickname(c, self, o.Sender, e.Info.Pushname)
                     contact_events.announce_name(c, self, o.Sender, e.Info.Pushname)
                 log.info(
                     "[MessageEv %s] persisted msg=%s type=%s chat=%s",
@@ -1015,12 +1114,13 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
         @cli.event(nev.GroupInfoEv)
         def _group(c, e):
             try:
-                if e.Name and e.Name.Name:
-                    self.db.chat(jid_text(e.JID), name=e.Name.Name)
+                gid = jid_text(e.JID)
+                if e.Name and e.Name.Name and gid not in getattr(self, "_community_ids", ()):
+                    self.db.chat(gid, name=e.Name.Name)
                 if e.HasField("Ephemeral"):
                     duration = int(e.Ephemeral.DisappearingTimer) if e.Ephemeral.IsEphemeral else 0
-                    self.record_timer(jid_text(e.JID), duration)
-                    chat_settings_events.timer_changed(self, jid_text(e.JID), duration)
+                    self.record_timer(gid, duration)
+                    chat_settings_events.timer_changed(self, gid, duration)
             except Exception:
                 log.exception("group changed")
             group_events.group_changed(c, self, e)    # groups.update (see group_events)
@@ -1104,7 +1204,11 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
             try:
                 jid = local_chat(c, e.JID)
                 arch = bool(e.Action.archived)
-                self.db.chat(jid, archived=int(arch))
+                fields = {"archived": int(arch)}
+                msg_range = getattr(e.Action, "messageRange", None)
+                if not self.db.chat_exists(jid) and getattr(msg_range, "lastMessageTimestamp", 0):
+                    fields["ts"] = msgmap.seconds(msg_range.lastMessageTimestamp)
+                self.db.chat(jid, **fields)
                 chat_w = msgmap.jid_wpp(jid)
                 log.info("chat %s on the phone -> app", "archived" if arch else "unarchived")
                 self.emit("chats-update", {"session": self.name, "data": [{
@@ -1159,11 +1263,12 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
                     return
                 self.db.delete_chat(jid)
                 chat_id = msgmap.jid_wpp(jid)
-                # Like the WPPConnect observer: only a deletion that states the
-                # range it covers is announced; the client rejects other ids.
-                if covered and chat_id.endswith(("@c.us", "@lid", "@g.us")):
+                # A deletion that states no range is announced with the time the
+                # phone deleted it; the client still refuses to drop a chat that
+                # holds anything newer than `until`.
+                if until and chat_id.endswith(("@c.us", "@lid", "@g.us")):
                     self.emit("chat-deleted", {"session": self.name,
-                        "chatId": chat_id, "until": int(covered)})
+                        "chatId": chat_id, "until": until})
                 log.info("chat deleted on the phone -> app")
             except Exception:
                 log.exception("chat delete on the phone")
@@ -1206,6 +1311,23 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
                 log.info("receipt %s%s (%d message(s)) in %s -> ack %s ids=%s", kind,
                          " [mine]" if is_mine else "", len(ids), redact(chat), ack,
                          ",".join(ids[:5]))
+                # A READ receipt on status@broadcast is a view of one of MY
+                # statuses by Sender, whether or not IsFromMe is set (it was
+                # missing on a voice status, measured 2026-12-14) — unless
+                # Sender is this account: me reading someone else's status on
+                # the phone, which is neither a viewer nor a self-read of a chat
+                # (status_viewers.py).
+                if chat == "status@broadcast" and kind == "READ":
+                    viewer = msgmap.jid_wpp(jid_text(e.MessageSource.Sender))
+                    own = {groups.user_of(self.me or ""), groups.user_of(self.lid or "")} - {""}
+                    if status_viewers.is_own_receipt(viewer, own):
+                        return
+                    ts = msgmap.seconds(e.Timestamp)
+                    status_viewers.record_view(self.db, ids, viewer, ts)
+                    log.info("status viewed by %s (%d status(es))", redact(viewer), len(ids))
+                    self.emit("status-viewed", {"session": self.name,
+                        "statusIds": ids, "viewer": viewer, "t": ts})
+                    return
                 # read receipt that comes from me: I read on the phone (or on another device)
                 if kind == "READ_SELF" or (kind == "READ" and is_mine):
                     read_on_another_device(c, e)
@@ -1401,13 +1523,53 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
             # history: history-sync-status must not go back to "landing"
             self._store_history_block(data)
             return
+        omitted_batch = omitted_history.is_omitted_batch(data)
+        recent_conversations.note_block(self, data, omitted_batch)
         progress = history_progress.progress_of(self, time.monotonic())
         progress.started(time.monotonic())
         percent = None
         try:
             percent = self._store_history_block(data)
+            if omitted_batch or recent_conversations.is_answer(data):
+                # not a block of the pairing's numbered transfer: its progress
+                # says nothing about how far that stands
+                percent = None
+            elif omitted_history.tracks_transfer_progress(data):
+                history_resume.note_block(self, data, time.monotonic())
         finally:
             progress.finished(time.monotonic(), percent)
+
+    @staticmethod
+    def _conversation_fields(c, history_end, *, omitted=False):
+        """Extracts Store.chats columns from a HistorySync Conversation proto."""
+        fields = {
+            "name": getattr(c, "name", "") or getattr(c, "displayName", "") or None,
+            "history_end": history_end,
+            "ts": msgmap.seconds(getattr(c, "conversationTimestamp", 0)
+                                 or getattr(c, "lastMsgTimestamp", 0)),
+        }
+        if c.HasField("unreadCount"):
+            fields["unread"] = int(c.unreadCount)
+        if c.HasField("archived"):
+            fields["archived"] = int(bool(c.archived))
+        if c.HasField("pinned"):
+            # I cannot tell the unit (order or pinning time); the app only looks
+            # at whether it is greater than zero. The bridge does not enforce the
+            # limit of 3 pinned chats either: WhatsApp refuses the fourth
+            fields["pinned"] = int(c.pinned)
+        if c.HasField("muteEndTime"):
+            fields["muted"] = int(c.muteEndTime)
+        if c.HasField("locked"):
+            fields["locked"] = int(bool(c.locked))
+        if c.HasField("ephemeralExpiration"):
+            fields["ephemeral"] = int(c.ephemeralExpiration)
+            fields["ephemeral_ts"] = int(getattr(c, "ephemeralSettingTimestamp", 0) or 0)
+        account_lid = omitted_history.account_lid_of(c)
+        if account_lid:
+            fields["account_lid"] = account_lid
+        if omitted:
+            fields["omitted"] = 1
+        return {k: v for k, v in fields.items() if v is not None}
 
     def _store_history_block(self, data):
         """Stores a block of the history; returns the progress (0-100) it brings.
@@ -1416,7 +1578,45 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
         the routes waited on it, the client's socket missed its pings and the
         client took the bridge for disconnected."""
         self.db.contacts_in_batch([(x.ID, None, x.pushname) for x in data.pushnames
-                                   if x.ID and x.pushname])
+                                   if x.ID and x.pushname], keep_pushname=True)
+        snap_id = omitted_history.snapshot_id_of(data)
+        if snap_id:
+            log.info("history omitted snapshot advertised (%d chars)", len(snap_id))
+        batch = omitted_history.omitted_batch_of(data)
+        lid_pairs = omitted_history.block_lid_mappings(
+            data, batch["conversations"] if batch is not None else (),
+            own_lid=getattr(self, "lid", ""), own_pn=getattr(self, "me", ""))
+        if lid_pairs and hasattr(self.db, "put_lid_mappings"):
+            self.db.put_lid_mappings(lid_pairs)
+
+        existing_fn = getattr(self, "existing_chat", None)
+        keys_fn = getattr(self, "chat_keys", None)
+        emit_fn = getattr(self, "emit", None)
+        community_ids = self.__dict__.setdefault("_community_ids", set())
+
+        if batch is not None:
+            omitted_chats = []
+            for c in batch["conversations"]:
+                jid = getattr(c, "ID", "")
+                if not jid or jid.endswith("@broadcast") or jid.endswith("@newsletter"):
+                    continue
+                if getattr(c, "isParentGroup", False):
+                    community_ids.add(jid)
+                    continue
+                target = (existing_fn(jid) if callable(existing_fn) else "") or jid
+                if (hasattr(self.db, "has_chat") and hasattr(self.db, "last")
+                        and self.db.has_chat(target) and self.db.last(target) is not None):
+                    continue
+                history_end = (int(c.endOfHistoryTransferType)
+                               if c.HasField("endOfHistoryTransferType") else None)
+                omitted_chats.append((target, Session._conversation_fields(
+                    c, history_end, omitted=True)))
+            self.db.chats_in_batch(omitted_chats)
+            log.info("history omitted metadata: %d chats (batch %d/%d, complete=%s)",
+                     len(omitted_chats), batch["batch_index"] + 1, batch["batch_count"],
+                     batch["complete"])
+            return data.progress
+
         total = 0
         chats, rows = [], []
         # The phone's answer to an older-history request (older_history.py)
@@ -1424,9 +1624,15 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
         # count or archiving would only undo what the live events set since.
         on_demand = older_history.is_on_demand(data)
         ends = []
+        on_demand_new = []
+        recent_answer = recent_conversations.is_answer(data)
+        known = set()
         for c in data.conversations:
             jid = c.ID
             if not jid or jid.endswith("@broadcast") or jid.endswith("@newsletter"):
+                continue
+            if getattr(c, "isParentGroup", False):
+                community_ids.add(jid)
                 continue
             history_end = (int(c.endOfHistoryTransferType)
                            if c.HasField("endOfHistoryTransferType") else None)
@@ -1434,51 +1640,65 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
                 # under the key the chat is stored with: the phone may answer
                 # by its other address (number vs LID), which get-messages,
                 # joining only stored keys, would never read
-                target = self.existing_chat(jid) or jid
+                target = (existing_fn(jid) if callable(existing_fn) else "") or jid
                 if history_end is not None:
                     ends.append((target, history_end))
-                count = len(rows)
                 answer = Session._history_rows(target, c)
                 rows.extend(answer)
-                total += len(rows) - count
-                if older_history.brought_nothing_new(
-                        answer, lambda mid: self.db.wpp_message(mid) is not None):
+                total += len(answer)
+                if hasattr(self.db, "wpp_message"):
+                    new_rows = [row for row in answer
+                                if self.db.wpp_message(row[1]["id"]["id"]) is None]
+                else:
+                    new_rows = list(answer)
+                on_demand_new.extend(new_rows)
+                if not new_rows:
                     # Home asked and the phone has nothing more before this
                     # anchor: it is not asked again (older_history.py)
-                    keys = self.chat_keys(target) or [target]
+                    keys = (keys_fn(target) if callable(keys_fn) else None) or [target]
                     anchor = self.db.oldest_real(keys)
                     if anchor is not None:
                         self.db.mark_history_exhausted(keys, anchor["id"])
+                    elif (hasattr(self.db, "chat_omitted_info")
+                          and self.db.chat_omitted_info(keys) is not None):
+                        self.db.mark_history_exhausted(keys, older_history.OMITTED_ANCHOR)
                 continue
-            fields = {"name": c.name or c.displayName or None,
-                      "history_end": history_end,
-                      "ts": msgmap.seconds(c.conversationTimestamp or c.lastMsgTimestamp)}
-            if c.HasField("unreadCount"):
-                fields["unread"] = int(c.unreadCount)
-            if c.HasField("archived"):
-                fields["archived"] = int(bool(c.archived))
-            if c.HasField("pinned"):
-                # I cannot tell the unit (order or pinning time); the app only looks
-                # at whether it is greater than zero. The bridge does not enforce the
-                # limit of 3 pinned chats either: WhatsApp refuses the fourth
-                fields["pinned"] = int(c.pinned)
-            if c.HasField("muteEndTime"):
-                fields["muted"] = int(c.muteEndTime)
-            if c.HasField("locked"):
-                fields["locked"] = int(bool(c.locked))
-            if c.HasField("ephemeralExpiration"):
-                fields["ephemeral"] = int(c.ephemeralExpiration)
-                fields["ephemeral_ts"] = int(c.ephemeralSettingTimestamp or 0)
-            chats.append((jid, {k: v for k, v in fields.items() if v is not None}))
-            count = len(rows)
-            rows.extend(Session._history_rows(jid, c))
-            total += len(rows) - count
+            target = jid
+            if recent_answer:
+                # under the key the chat is stored with (number or LID); one
+                # already stored keeps the state the live events gave it, the
+                # answer only adds its messages
+                target = (existing_fn(jid) if callable(existing_fn) else "") or jid
+                if hasattr(self.db, "has_chat") and self.db.has_chat(target):
+                    known.add(target)
+            if target not in known:
+                chats.append((target, Session._conversation_fields(c, history_end)))
+            answer = Session._history_rows(target, c)
+            rows.extend(answer)
+            total += len(answer)
         self.db.chats_in_batch(chats)
         if ends:
             self.db.history_ends_of_existing(ends)
         self.db.messages_in_batch(rows)
-        log.info("history%s: %d chats, %d messages (%s%%)", " on demand" if on_demand else "",
-                 len(data.conversations), total, data.progress)
+        if recent_answer:
+            recent_conversations.tracker_of(self).answered()
+            previews = recent_conversations.new_chat_previews(chats, rows, known)
+            log.info("recent conversations answer: %d chats (%d new), %d messages",
+                     len(chats) + len(known), len(chats), total)
+            if callable(emit_fn):
+                session_name = getattr(self, "name", "")
+                for w in previews:
+                    emit_fn("received-message", {
+                        "session": session_name, "response": {**w, "isMdHistoryMsg": True}})
+        if on_demand and on_demand_new and callable(emit_fn):
+            session_name = getattr(self, "name", "")
+            for _chat, w, _raw in on_demand_new:
+                emit_fn("received-message", {
+                    "session": session_name, "response": {**w, "isMdHistoryMsg": True}})
+        log.info("history%s: %d chats, %d messages (%s%%) [%s block %s]",
+                 " on demand" if on_demand else "", len(data.conversations), total,
+                 data.progress, history_resume.type_name(getattr(data, "syncType", -1)),
+                 getattr(data, "chunkOrder", 0))
         return data.progress
 
     @staticmethod
@@ -1713,26 +1933,46 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
         return learned
 
     def _phone_of_lid(self, lid):
-        """'123@lid' -> the number's JID text, or '' when whatsmeow does not know it."""
+        """'123@lid' -> the number's JID text, using store `lid_map` when whatsmeow
+        does not yet know it."""
         from neonize.utils import build_jid
-        try:
-            return jid_text(self.client.get_pn_from_lid(build_jid(lid.split("@")[0], "lid")))
-        except Exception:
-            return ""
+        found = ""
+        client = getattr(self, "client", None)
+        if client is not None:
+            try:
+                found = jid_text(client.get_pn_from_lid(build_jid(lid.split("@")[0], "lid")))
+            except Exception:
+                found = ""
+        if found:
+            return found
+        db = getattr(self, "db", None)
+        return db.phone_of_lid(lid) if db is not None and hasattr(db, "phone_of_lid") else ""
 
     def _lid_of_phone(self, phone):
-        """'5511@s.whatsapp.net' -> the LID's JID text, or '' when whatsmeow does not know it."""
+        """'5511@s.whatsapp.net' -> the LID's JID text, using store `lid_map` fallback."""
         from neonize.utils import build_jid
-        try:
-            return jid_text(self.client.get_lid_from_pn(build_jid(phone.split("@")[0], "s.whatsapp.net")))
-        except Exception:
-            return ""
+        found = ""
+        client = getattr(self, "client", None)
+        if client is not None:
+            try:
+                found = jid_text(client.get_lid_from_pn(build_jid(phone.split("@")[0], "s.whatsapp.net")))
+            except Exception:
+                found = ""
+        if found:
+            return found
+        db = getattr(self, "db", None)
+        return db.lid_of_phone(phone) if db is not None and hasattr(db, "lid_of_phone") else ""
 
     def _load_names(self):
         self.reload_names()
+        community_ids = self.__dict__.setdefault("_community_ids", set())
         try:
             for g in self.client.get_joined_groups():
-                self.db.chat(jid_text(g.JID), name=g.GroupName.Name)
+                gid = jid_text(g.JID)
+                if bool(getattr(getattr(g, "GroupParent", None), "IsParent", False)):
+                    community_ids.add(gid)
+                elif gid:
+                    self.db.chat(gid, name=g.GroupName.Name)
                 self.roster_register(g)    # members, for the group ack (group_receipts)
         except Exception:
             log.exception("groups")
@@ -1819,14 +2059,21 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
         The chat goes in the index the way WhatsApp Web names it (a person's
         chat by its LID, chat_aliases.mutation_index_jid), or the phone does
         not find it."""
+        return self.send_mutation([index, self.mutation_jid(conversation), *extra],
+                                  version, kind, value)
+
+    def send_mutation(self, index, version, kind, value):
+        """One state notice with its whole index (send_state names a chat in
+        it; the call_log record names this account): True if WhatsApp accepted."""
         from neonize.proto.Neonize_pb2 import MutationInfo, PatchInfo
         if self.client is None or self.status != "CONNECTED":
             return False
+        value = chat_actions.stamp_action(value, time.time() * 1000)
         patch = PatchInfo(Timestamp=time.time_ns(), Type=kind, Mutations=[
-            MutationInfo(Index=[index, self.mutation_jid(conversation), *extra],
-                         Version=version, Value=value)])
+            MutationInfo(Index=list(index), Version=version, Value=value)])
         collection = {PatchInfo.REGULAR_LOW: "regular_low",
-                      PatchInfo.REGULAR_HIGH: "regular_high"}.get(kind, "regular_low")
+                      PatchInfo.REGULAR_HIGH: "regular_high",
+                      PatchInfo.REGULAR: "regular"}.get(kind, "regular_low")
         try:
             try:
                 self.client.send_app_state(patch)
@@ -1838,7 +2085,7 @@ class Session(chat_aliases.ChatAlias, chat_timers.ChatTimers, read_receipts.Read
                 self.client.send_app_state(patch)
             return True
         except Exception:
-            log.exception("state notice %s not accepted", index)
+            log.exception("state notice %s not accepted", index[0] if index else "")
             return False
 
     def archive(self, conversation, archive):
@@ -2069,6 +2316,8 @@ def create_app(folder, fixed=""):
     sio.attach(app)
     app["sio"] = sio                        # the tests look at who is connected
     state = {"sessions": {}, "fixed": fixed}
+    key_health.install(lambda: [x for x in state["sessions"].values()
+                                if x.status == session_lifecycle.CONNECTED])
     active_file = os.path.join(folder, "active.json")
     # send-seen gets threads of its own: marking a chat read can wait on the
     # phone for a fresh app-state copy, and on the executor every other route
@@ -2436,11 +2685,13 @@ def create_app(folder, fixed=""):
         s = session(req)
         counts = s.db.counts()
         state = history_progress.progress_of(s, time.monotonic()).state(
-            time.monotonic(), counts["chat"])
+            time.monotonic(), counts["chat"],
+            hold=recent_conversations.tracker_of(s).pending(time.monotonic()))
         return ok(status="success", response={
             "backendWorkerBridgeReady": True, **state,
             "unprocessed": state["unprocessedChunks"], "restarted": False, "removed": [],
-            "onDemandEnabled": False, "chunkStatus": {}, "storeCounts": counts})
+            "onDemandEnabled": False, "chunkStatus": {}, "storeCounts": counts,
+            **history_resume.status_of(s, time.monotonic())})
 
     async def send_seen(req):
         s = session(req)
@@ -2514,8 +2765,18 @@ def create_app(folder, fixed=""):
         parts = req.match_info["msgid"].split("_")
         msg_id = parts[2] if len(parts) > 2 else parts[-1]
         record = s.db.media_record(msg_id)
+        if record is None and s.client is not None and s.status == "CONNECTED" \
+                and media_placeholder.worth_asking(s.db.wpp_message(msg_id)):
+            # an old message the store holds without its media details, or does
+            # not hold at all: the phone sends the whole message again (#1242)
+            try:
+                record = await media_placeholder.record_async(s, req.match_info["msgid"])
+            except media_retry.PhoneDidNotAnswer as error:
+                return web.json_response(
+                    {"status": "error", "message": str(error), "code": error.code}, status=504)
         if record is None:
-            return web.json_response({"status": "error", "message": "media not found"}, status=404)
+            status, answer = media_retry.missing_record_answer(s.db.wpp_message(msg_id))
+            return web.json_response(answer, status=status)
         if s.client is None or s.status != "CONNECTED":
             return responses.disconnected()
         from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import Message
@@ -2524,13 +2785,23 @@ def create_app(folder, fixed=""):
             body = await req.json()
         except Exception:
             body = None            # the body is optional: it only carries the progressId
+        sticker_sound = None
+        if isinstance(body, dict) and body.get("type") == "audio":
+            # the client asks for the sound of a sticker with sound, not its picture
+            sticker_sound = msgmap.sound_of_sticker(message)
+            if sticker_sound is not None:
+                message = sticker_sound
         try:
             async def download(message):
                 return await transfers.download_with_progress_async(
                     s.client, message, body, s.emit, s.name)
-            # an expired link: the phone is asked to upload the media again
-            data = await media_retry.download_async(
-                s, message, req.match_info["msgid"], download)
+            if sticker_sound is not None:
+                # no re-upload request: its answer is keyed by the sticker's own media
+                data = await download(message)
+            else:
+                # an expired link: the phone is asked to upload the media again
+                data = await media_retry.download_async(
+                    s, message, req.match_info["msgid"], download)
         except Exception as error:
             log.exception("download")
             status = transfers.status_for_download_error(error)
@@ -2571,15 +2842,20 @@ def create_app(folder, fixed=""):
         # a delivered/read that already went out wins over the synthetic "sent".
         sent_id = resp.ID
         def _emit_ack1():
-            if sent_id in getattr(s, "_acked_ids", ()):
+            payload = synthetic_ack.sent_ack_payload(s, sent_id, chat_w, serial)
+            if payload is None:
                 log.info("skipping synthetic onack ack=1 for %s: a real ack already went out", sent_id)
                 return
-            asyncio.ensure_future(
-                sio.emit("onack", {"session": s.name, "ack": 1, "to": chat_w, "from": chat_w,
-                                   "id": {"fromMe": True, "remote": chat_w, "id": sent_id,
-                                          "_serialized": serial}}, room=s.name))
+            asyncio.ensure_future(sio.emit("onack", payload, room=s.name))
         asyncio.get_running_loop().call_later(0.6, _emit_ack1)
         return ok(status="success", response=[{"id": serial, "ack": 1}])
+
+    def announce_copy(s, message_id):
+        """Announces a message just sent and stored, as the real server does
+        (received-message): the client appends it to its chat from this event."""
+        copy = s.db.wpp_message(message_id)
+        if copy is not None:
+            s.emit("received-message", {"session": s.name, "response": copy})
 
     def quoted_context(s, quoted, ctx=None, fallback=None):
         """ContextInfo that quotes the message `quoted` (serialized id), or None if
@@ -2683,7 +2959,13 @@ def create_app(folder, fixed=""):
                 lambda c: send_media(s, destination, one("type", "document"), path,
                                      one("caption"), one("filename"), mime,
                                      one("isPtt") == "true", ctx, client=c))
-            return store_sent(s, destination, resp)
+            answer = store_sent(s, destination, resp)
+            if one("announce") == "true":
+                # a forward re-sent as a file (to keep its caption): no pending
+                # row of the client's waits for it, so it is announced like a
+                # forward is (see forward_messages)
+                announce_copy(s, resp.ID)
+            return answer
         except Exception as error:
             log.exception("send-file")
             return web.json_response({"status": "error", "message": str(error)}, status=500)
@@ -2774,6 +3056,23 @@ def create_app(folder, fixed=""):
 
     async def statuses(req):
         return ok(status="success", response=session(req).status_wpp())
+
+    async def status_viewers_route(req):
+        # Any status in this account's own list is already fromMe (status_wpp()'s
+        # own split); there is no server-side viewer list for someone else's.
+        s = session(req)
+        viewers = status_viewers.viewers_of(s.db, req.match_info["id"])
+        return ok(status="success", response=viewers)
+
+    async def status_seen_route(req):
+        s = session(req)
+        error = without_connection(s)
+        if error is not None:
+            return error
+        done = await in_thread(s.mark_status_seen, req.match_info["id"])
+        if not done:
+            return web.json_response({"status": "error", "code": "not_found"}, status=404)
+        return ok(status="success")
 
     async def delete_status(req):
         s = session(req)
@@ -2914,6 +3213,7 @@ def create_app(folder, fixed=""):
     cleanup.register_routes(r, ok=ok, state=state, folder=folder, mark_active=mark_active)
     calls.register_routes(r, session=session, ok=ok)
     ongoing_calls.register_routes(r, session=session, ok=ok)
+    call_links.register_routes(r, session=session, ok=ok)
     call_invites.register_routes(r, session=session, ok=ok)
     presence.register_routes(r, session=session, ok=ok)
     labels.register_routes(r, session=session, ok=ok, jid_from_text=jid_from_text,
@@ -2974,6 +3274,8 @@ def create_app(folder, fixed=""):
     r.add_post("/api/{tok}/send-video-storie", send_video_storie)
     r.add_post("/api/{tok}/send-status-voice-base64", send_status_voice)
     r.add_get("/api/{tok}/statuses", statuses)
+    r.add_get("/api/{tok}/status/{id}/viewers", status_viewers_route)
+    r.add_post("/api/{tok}/status/{id}/seen", status_seen_route)
     r.add_post("/api/{tok}/status/{id}/delete", delete_status)
     r.add_post("/api/{tok}/send-reply", send_reply)
     r.add_post("/api/{tok}/send-mentioned", send_mentioned)
@@ -3079,6 +3381,7 @@ def create_app(folder, fixed=""):
             phone += "@g.us"
         destination = destination_of(phone)
         multiple = int((body.get("options") or {}).get("selectableCount", 1)) != 1
+        hide_voters, duration = poll_settings.wanted(body.get("options"))
 
         def send():
             if channel_media.is_channel(destination):
@@ -3087,6 +3390,7 @@ def create_app(folder, fixed=""):
             created = s.client.build_poll_vote_creation(
                 body["name"], list(body["choices"]),
                 VoteType.MULTIPLE if multiple else VoteType.SINGLE)
+            created = poll_settings.apply(created, hide_voters, duration, int(time.time() * 1000))
             return s.client.send_message(destination, created)
         try:
             resp = await in_thread(send)
@@ -3168,10 +3472,12 @@ def create_app(folder, fixed=""):
         ids = body["messageId"]
         ids = ids if isinstance(ids, list) else [ids]
         sent, new_ids = [], []
+        # the client's text for a message the store does not hold (one id per call)
+        fallback = body.get("fallback") if len(ids) == 1 else None
         for serial in ids:
             msg = await in_thread(s.message_to_forward, serial,
                                   bool(body.get("keepVoice")),
-                                  isinstance(body.get("linkPreview"), dict))
+                                  isinstance(body.get("linkPreview"), dict), fallback)
             if msg is None:
                 return web.json_response(
                     {"status": "error", "message": "message type not yet forwardable"},
@@ -3187,9 +3493,7 @@ def create_app(folder, fixed=""):
             # Announced like the real server does (received-message): the client
             # appends the copy to the destination chat from this event, and
             # without it the copy only showed up after a manual refresh.
-            copy = s.db.wpp_message(resp.ID)
-            if copy is not None:
-                s.emit("received-message", {"session": s.name, "response": copy})
+            announce_copy(s, resp.ID)
         return ok(status="success", response=[{"forwarded": len(sent),
                                                "messageIds": new_ids}])
 
@@ -3224,6 +3528,8 @@ def create_app(folder, fixed=""):
             "compatible": True, "calls": calls_ready,
             "videoCalls": calls_ready and can["video"],
             "groupCalls": calls_ready and can["groupCalls"],
+            # `callLinks`: creates call links and joins them (call_links.py)
+            "callLinks": calls_ready and can["callLinks"],
             "channelMedia": channel, "channelPolls": channel})
 
     async def media_of_socket(sid):
@@ -3330,6 +3636,8 @@ def create_app(folder, fixed=""):
     r.add_post("/api/{tok}/send-poll-message", send_poll_message)
     events.register_routes(r, session=session, ok=ok, destination_of=destination_of,
                            store_sent=store_sent, in_thread=in_thread)
+    scheduled_messages.register_routes(r, session=session, ok=ok, destination_of=destination_of,
+                                       in_thread=in_thread)
     r.add_post("/api/{tok}/poll-votes", poll_votes)
     r.add_post("/api/{tok}/poll-voters", poll_voters)
     r.add_post("/api/{tok}/vote-poll", vote_poll)
@@ -3373,8 +3681,10 @@ def turn_off_bot_tag():
 
 
 def main():
+    startup_trace.mark("imports done; loading neonize")
     turn_off_bot_tag()
     media_probe.install_safe_from_magic()
+    startup_trace.mark("neonize loaded")
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=6300)
     ap.add_argument("--single-session", default="",
@@ -3407,7 +3717,11 @@ def main():
                 return rec.levelno >= logging.WARNING or rec.name == "bridge"                     or bool(pattern.search(rec.getMessage()))
         for h in logging.getLogger().handlers:
             h.addFilter(StateOnly())
-    web.run_app(create_app(a.folder, a.single_session), port=a.port, **SERVER_OPTIONS)
+    startup_trace.mark("creating the app")
+    app = create_app(a.folder, a.single_session)
+    startup_trace.done()
+    startup_trace.mark("app created; opening port %s" % a.port)
+    web.run_app(app, port=a.port, **SERVER_OPTIONS)
 
 
 if __name__ == "__main__":

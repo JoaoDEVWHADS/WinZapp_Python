@@ -39,9 +39,17 @@ from core import neonize_bridge_layout
 log = logging.getLogger("neonize_bridge")
 
 PORT = 6300
-PACKAGED_EXE = "neonize_bridge.exe"
+#: the frozen bridge a compiled build ships (PyInstaller names it after the
+#: system: an .exe on Windows, a plain executable in the Mac app)
+PACKAGED_EXE = "neonize_bridge.exe" if sys.platform == "win32" else "neonize_bridge"
 START_TIMEOUT = 60.0          # seconds to wait for the port after spawning
 BRIDGE_PID_FILE = "bridge.pid"
+#: The port the running bridge was started on, written next to bridge.pid. A
+#: bridge from before the port could be chosen has none: it was on PORT.
+BRIDGE_PORT_FILE = "bridge.port"
+#: Why the last start() returned False, when the cause is the port (NeonizeBridge.failure).
+FAIL_PORT_BUSY = "port_busy"      # something that is not our bridge listens on it
+FAIL_OTHER_PORT = "other_port"    # our bridge is running, on another port
 CLIENTS_DIR = "clients"
 EXTRA_PATH_FILE = "path_extra.txt"    # one folder per line, e.g. another ffmpeg
 OUTPUT_FILE = "bridge.log"
@@ -91,15 +99,23 @@ def run_dir(bridge: str) -> str:
     return os.path.join(bridge, "run")
 
 
+def venv_python(bridge: str, platform_name: str = None) -> str:
+    """The interpreter of the bridge's own virtualenv (``neonize_bridge/prepare.py``
+    makes it, on Windows and, with #900, on macOS)."""
+    if (platform_name or sys.platform) == "win32":
+        return os.path.join(bridge, ".venv", "Scripts", "python.exe")
+    return os.path.join(bridge, ".venv", "bin", "python")
+
+
 def command(bridge: str, port: int = PORT):
     """The command that starts the bridge, or None if this install has none.
-    A compiled build ships ``neonize_bridge/neonize_bridge.exe``; from the
-    repository it is the bridge's own virtualenv."""
+    A compiled build ships ``neonize_bridge/neonize_bridge.exe`` (on the Mac,
+    ``neonize_bridge``); from the repository it is the bridge's own virtualenv."""
     packaged = os.path.join(bridge, PACKAGED_EXE)
     if os.path.isfile(packaged):
         return [packaged, "--port", str(port), "--folder", data_dir(bridge),
                 "--history-days", HISTORY_DAYS]
-    python = os.path.join(bridge, ".venv", "Scripts", "python.exe")
+    python = venv_python(bridge)
     script = os.path.join(bridge, "server.py")
     if os.path.isfile(python) and os.path.isfile(script):
         return [python, script, "--port", str(port), "--folder",
@@ -124,6 +140,9 @@ def environment(bridge: str, base_env=None) -> dict:
     env["PATH"] = os.pathsep.join(
         [f for f in folders if os.path.isdir(f)] + [env.get("PATH", "")])
     env["PYTHONIOENCODING"] = "utf-8"
+    # bridge.log is a file, so Python would hold its output in a buffer: a bridge
+    # that hangs would leave the file empty (reported 2026-11-24).
+    env["PYTHONUNBUFFERED"] = "1"
     return env
 
 
@@ -139,11 +158,7 @@ def pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if sys.platform != "win32":
-        try:
-            os.kill(pid, 0)
-        except OSError:
-            return False
-        return True
+        return _posix_alive(pid)
     import ctypes
     kernel32 = ctypes.windll.kernel32
     handle = kernel32.OpenProcess(0x1000, False, pid)   # QUERY_LIMITED_INFORMATION
@@ -158,12 +173,40 @@ def pid_alive(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
+def _posix_alive(pid: int, waitpid=None, kill=None) -> bool:
+    """Off Windows. A bridge this client spawned stays a zombie after it exits
+    until it is reaped, and signal 0 still reaches a zombie: the shutdown wait
+    would then run out its whole grace and kill a bridge that already closed.
+    So a child of ours is reaped first; anyone else's pid answers to signal 0.
+    Once reaped here, its Popen's poll() answers 0, not the real exit code:
+    read the code before asking whether the pid is alive."""
+    waitpid = waitpid or os.waitpid
+    kill = kill or os.kill
+    try:
+        reaped, _status = waitpid(pid, getattr(os, "WNOHANG", 1))
+        if reaped == pid:
+            return False
+    except ChildProcessError:
+        pass                    # not our child: signal 0 says whether it runs
+    except OSError:
+        return False
+    try:
+        kill(pid, 0)
+    except PermissionError:
+        return True             # it runs, under another user
+    except OSError:
+        return False
+    return True
+
+
 def process_created(pid: int) -> str:
     """When the process was created, as a string that only means something
-    next to the same pid ("" if it cannot be read, or off Windows, where the
-    bridge is never started by this feature)."""
-    if sys.platform != "win32" or pid <= 0:
+    next to the same pid ("" if it cannot be read). Without it the last client
+    out never stops the bridge (``stop`` only kills a pid proven ours)."""
+    if pid <= 0:
         return ""
+    if sys.platform != "win32":
+        return _posix_created(pid)
     import ctypes
     from ctypes import wintypes
     kernel32 = ctypes.windll.kernel32
@@ -178,6 +221,17 @@ def process_created(pid: int) -> str:
         return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
     finally:
         kernel32.CloseHandle(handle)
+
+
+def _posix_created(pid: int, psutil_module=None) -> str:
+    """Off Windows: the creation time psutil reads (the Mac build ships it,
+    coord_mac.py), "" when psutil is missing or the process is gone."""
+    try:
+        if psutil_module is None:
+            import psutil as psutil_module
+        return repr(psutil_module.Process(pid).create_time())
+    except Exception:
+        return ""
 
 
 IDENTITY_TIMEOUT = 3.0
@@ -257,6 +311,37 @@ def rotate_output(path: str, limit: int = OUTPUT_LIMIT, *,
     return True
 
 
+TAIL_LINES = 90      # a stack dump of the hung start (every thread) must fit
+TAIL_BYTES = 16384
+
+
+def output_tail(path: str, lines: int = TAIL_LINES, limit: int = TAIL_BYTES) -> str:
+    """The last lines of the bridge's output file ("" when unreadable), so a
+    bridge that exits at once leaves its reason in the client's log. Only the
+    file's end is read; the log formatter masks phone numbers and tokens."""
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - limit))
+            text = stream.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    return "\n".join(text.splitlines()[-lines:]).strip()
+
+
+def machine_summary(environ=None, machine=None) -> str:
+    """The CPU architecture as the process sees it, for the log: under x64
+    emulation on Windows ARM, PROCESSOR_ARCHITECTURE says AMD64 while
+    PROCESSOR_IDENTIFIER and PROCESSOR_ARCHITEW6432 still name the real one."""
+    environ = os.environ if environ is None else environ
+    if machine is None:
+        import platform
+        machine = platform.machine()
+    return "machine=%s PROCESSOR_ARCHITECTURE=%s PROCESSOR_ARCHITEW6432=%s PROCESSOR_IDENTIFIER=%s" % (
+        machine, environ.get("PROCESSOR_ARCHITECTURE", ""),
+        environ.get("PROCESSOR_ARCHITEW6432", ""), environ.get("PROCESSOR_IDENTIFIER", ""))
+
+
 def spawn(cmd, env, cwd, output=None):
     """Start the bridge hidden, its output going to the ``output`` file."""
     flags = 0
@@ -264,9 +349,13 @@ def spawn(cmd, env, cwd, output=None):
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     sink = open(output, "ab") if output else subprocess.DEVNULL
     try:
+        # Off Windows, its own session: the bridge is shared by every account, so
+        # a signal to this client's process group (a Ctrl-C in a development
+        # run, a quit) must not reach it; the last client out stops it.
         return subprocess.Popen(
             cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-            stdout=sink, stderr=subprocess.STDOUT, creationflags=flags)
+            stdout=sink, stderr=subprocess.STDOUT, creationflags=flags,
+            start_new_session=sys.platform != "win32")
     finally:
         if output:
             sink.close()
@@ -312,6 +401,17 @@ def _read_pid_file(path: str):
         return 0, ""
 
 
+def _read_port_file(path: str) -> int:
+    """The port in bridge.port; PORT when the file is missing or unreadable (a
+    bridge started before the port could be chosen)."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            port = int(stream.read().strip())
+        return port if 0 < port < 65536 else PORT
+    except (OSError, ValueError):
+        return PORT
+
+
 def own_node_listeners(port: int) -> list:
     """PIDs listening on *port* that run WinZapp's own node.exe."""
     from update_node_kill import own_node_pids
@@ -348,11 +448,20 @@ class NeonizeBridge:
         self._identity = identity
         self.pid = my_pid or os.getpid()
         self.proc = None
+        #: Set by start() when it returns False because of the port: FAIL_PORT_BUSY
+        #: or FAIL_OTHER_PORT ("" for any other cause); running_port is the port
+        #: our own bridge is on for the second.
+        self.failure = ""
+        self.running_port = 0
 
     # -- files
     @property
     def _pid_file(self):
         return os.path.join(run_dir(self.bridge), BRIDGE_PID_FILE)
+
+    @property
+    def _port_file(self):
+        return os.path.join(run_dir(self.bridge), BRIDGE_PORT_FILE)
 
     @property
     def _clients(self):
@@ -418,10 +527,12 @@ class NeonizeBridge:
                 log.error("port %s is held by the neonize bridge of another WinZapp "
                           "installation (this one has no secret for it); refusing to use it",
                           self.port)
+                self.failure = FAIL_PORT_BUSY
                 return False
             return True
         log.error("port %s is taken by a program that is not the neonize bridge "
                   "(answer type: %s); refusing to use it", self.port, type(answer).__name__)
+        self.failure = FAIL_PORT_BUSY
         return False
 
     def _migrate_legacy_layout(self):
@@ -511,6 +622,17 @@ class NeonizeBridge:
                 return True
             if not self._port_frees_up():
                 return False
+        elif self._expected_bridge_pid():
+            # Our own bridge is running but not on this port (the fixed port in
+            # Settings > Advanced was changed while another account kept it up).
+            # Starting a second one would put two bridges on the same data.
+            running = _read_port_file(self._port_file)
+            if running != self.port:
+                self.failure, self.running_port = FAIL_OTHER_PORT, running
+                log.error("the neonize bridge of this install is running on port %s, not "
+                          "on %s; not starting a second one (close every WinZapp window "
+                          "to move it)", running, self.port)
+                return False
         os.makedirs(data_dir(self.bridge), exist_ok=True)
         os.makedirs(run_dir(self.bridge), exist_ok=True)
         # Two accounts starting together (at login) must not both find the port
@@ -537,6 +659,7 @@ class NeonizeBridge:
         if self._stop_orphan_node():
             return True
         log.error("port %s is still held by a WPPConnect Node; the neonize bridge cannot start", self.port)
+        self.failure = FAIL_PORT_BUSY
         return False
 
     def _waited_port_free(self) -> bool:
@@ -584,6 +707,11 @@ class NeonizeBridge:
         self.proc = self._spawn(cmd, environment(self.bridge), self.bridge, output)
         with open(self._pid_file, "w", encoding="utf-8") as stream:
             stream.write(f"{self.proc.pid}\n{self._created(self.proc.pid)}")
+        try:
+            with open(self._port_file, "w", encoding="utf-8") as stream:
+                stream.write(str(self.port))
+        except OSError:
+            log.warning("could not record the bridge's port (%s)", self.port)
         deadline = self._clock() + START_TIMEOUT
         while self._clock() < deadline:
             if self._is_open(self.port):
@@ -592,16 +720,21 @@ class NeonizeBridge:
                 if self.proc.poll() is not None:
                     log.error("neonize bridge exited with code %s but port %s is open "
                               "(taken by another program)", self.proc.returncode, self.port)
+                    self.failure = FAIL_PORT_BUSY
                     return False
                 if not self._listener_is_the_bridge(self.proc.pid):
                     return False
                 log.info("neonize bridge up on port %s (pid %s)", self.port, self.proc.pid)
                 return True
             if self.proc.poll() is not None:
-                log.error("neonize bridge exited early with code %s", self.proc.returncode)
+                log.error("neonize bridge exited early with code %s (%s); end of its output:\n%s",
+                          self.proc.returncode, machine_summary(),
+                          output_tail(output) or "(empty or unreadable)")
                 return False
             self._sleep(0.5)
-        log.error("neonize bridge did not open port %s in time", self.port)
+        log.error("neonize bridge did not open port %s in time (still running: %s) (%s); "
+                  "end of its output:\n%s", self.port, self.proc.poll() is None,
+                  machine_summary(), output_tail(output) or "(empty or unreadable)")
         return False
 
     def stop(self) -> bool:

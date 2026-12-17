@@ -6,6 +6,9 @@ available here.
 """
 
 import logging
+from main_window.presence_watch import observe_watch
+from core.ack_status import status_rank as _status_rank, reached_status_rank
+from core.activity_session import ENDING_STATES, end_activity, note_activity
 from core.contact_presence import ONLINE, activity, cached, merge, visible_online
 from main_window.presence_visibility import refresh_missing_presence
 from main_window.presence_ui import request_presence_ui
@@ -33,23 +36,6 @@ from core.locale_format import (
     get_time_format,
 )
 
-_STATUS_RANKS = {"0": 0, "2": 2, "3": 3, "4": 4, "5": 5,
-                 "SERVER_ACK": 2, "SENT": 2, "ACK": 2,
-                 "DELIVERED": 3, "DELIVERY_ACK": 3,
-                 "READ": 4,
-                 "PLAYED": 5}
-
-
-def _status_rank(value):
-    """Delivery-status rank on the app's scale (pending 0 < sent 2 < delivered 3
-    < read 4 < played 5); -1 when the value is a failure verdict. Unrecognised
-    values rank as pending, never above a reached stage."""
-    s = str(value if value is not None else "").strip().upper()
-    if s.startswith("-"):
-        return -1
-    return _STATUS_RANKS.get(s, 0)
-
-
 class ChatEventsMixin:
     """Chat-level server events: message status (acks), presence, unread counters,
     archive and pin updates.
@@ -68,11 +54,7 @@ class ChatEventsMixin:
         rank = _status_rank(status)
         if rank < 0:
             return False
-        best = _status_rank(msg.get("status"))
-        for u in msg.get("MessageUpdate") or []:
-            if isinstance(u, dict):
-                best = max(best, _status_rank(u.get("status")))
-        return rank < best
+        return rank < reached_status_rank(msg)
 
     def on_message_status_update(self, update: dict, skip_panel_refresh: bool = False):
         """
@@ -137,7 +119,7 @@ class ChatEventsMixin:
         # LID (the account LID), not the recipient's JID, so none of the candidates
         # matched. The message is actually stored in the recipient's chat.
         if not found_msg and not stale:
-            for jid, chat_data in self.chats.items():
+            for jid, chat_data in list(self.chats.items()):
                 if jid in candidates:
                     continue
                 recs = (
@@ -169,11 +151,11 @@ class ChatEventsMixin:
             return
 
         # ── Persist updated message record to DB ─────────────────────────────────
-        # insert_message rewrites message_json (which carries MessageUpdate, what
-        # the UI reads) *and* the indexed status column, so both stay in step.
+        # Merge only ack fields into the stored row: an edit or revoke may
+        # overtake this queued write, and its newer content must survive.
         if found_msg and found_chat_jid:
             try:
-                self.db.insert_message(found_chat_jid, found_msg)
+                self.db.queue_message_status(found_chat_jid, found_msg)
             except Exception as e:
                 logging.error(f"[on_message_status_update] Failed to persist status update to DB: {e}")
 
@@ -542,6 +524,8 @@ class ChatEventsMixin:
             entry = merge(self, canonical, data, chat=presence_scope)
             if entry is previous:
                 continue  # An older event must not restart a typing timer/speech.
+            if not presence_scope:
+                observe_watch(self, chat_jid_norm, canonical, data, entry)
             new_lkp = entry.get("lastKnownPresence", "")
 
             # The list displays typing/recording, not online/offline. An
@@ -577,7 +561,7 @@ class ChatEventsMixin:
                         self._presence_timers.pop((cjid, part), None)
                         if getattr(self, "_shutting_down", False):
                             return
-                        announce_group_activity(self, cjid)
+                        announce_group_activity(self, cjid, expired=True)
                         request_presence_ui(self, cjid, row=True)
                         # A missing final push must not leave expired activity
                         # waiting for the next periodic active-chat tick.
@@ -597,10 +581,23 @@ class ChatEventsMixin:
 
             _typing_sound_changes[canonical] = new_lkp
 
+            # The phone repeats composing/recording about every 10 s while
+            # the person keeps going, just after the indicator's own 10 s
+            # expiry: speak only the first event of a continuous session.
+            sessions = getattr(self, "_activity_sessions", None)
+            if sessions is None:
+                sessions = self._activity_sessions = {}
+            if new_lkp in ("composing", "recording"):
+                starts_session = note_activity(sessions, timer_key, new_lkp)
+            else:
+                starts_session = False
+                if data.get("lastKnownPresence") in ENDING_STATES:
+                    end_activity(sessions, timer_key)
+
             # Speak via AO2 only when a composing/recording event starts in the ACTIVE conversation.
             # Events from other chats are intentionally silent to avoid interrupting the user.
             if (not (presence_scope and multiple_enabled(self)) and new_lkp != old_lkp
-                    and new_lkp in ("composing", "recording")):
+                    and starts_session and new_lkp in ("composing", "recording")):
                 speech = self.settings.get("speech_content", {})
                 announce_enabled = (
                     speech.get("announce_typing", True) if new_lkp == "composing"
@@ -645,7 +642,13 @@ class ChatEventsMixin:
         # Groups: one announcement of the whole current list per change (the
         # per-participant announcement above is for private chats only).
         if presence_scope:
-            announce_group_activity(self, chat_jid_norm)
+            # A group event is chatstate only: anything but composing/recording
+            # is the person stopping, and forgets the spoken sentence at once.
+            # The indicator's own expiry keeps it for the session window.
+            stopped = any(isinstance(d, dict)
+                          and d.get("lastKnownPresence") not in ("composing", "recording")
+                          for d in presences.values())
+            announce_group_activity(self, chat_jid_norm, expired=not stopped)
             if getattr(self, "_shutting_down", False):
                 return
         # Persist the updated pushName map to database metadata.

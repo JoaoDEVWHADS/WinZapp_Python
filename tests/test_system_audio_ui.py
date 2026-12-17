@@ -29,6 +29,9 @@ def functions(paths, names, namespace=None):
     if isinstance(paths, Path):
         paths = [paths]
     ns = {} if namespace is None else namespace
+    # The dictation guard of the recording methods (core/dictation.py): none is running here.
+    ns.setdefault("dictation", SimpleNamespace(
+        is_active=lambda panel: False, REFUSED_BY_DICTATION_I18N_KEY=''))
     remaining = set(names)
     for path in paths:
         if not remaining:
@@ -145,8 +148,12 @@ class QueuedThreads:
         self.Event, self.Lock = threading.Event, threading.Lock
         self.jobs = []
 
-    def Thread(self, target, daemon=True):
-        return SimpleNamespace(start=lambda: self.jobs.append(target))
+    def Thread(self, target, args=(), kwargs=None, daemon=True, name=None):
+        # Same call shape as threading.Thread: the production code passes
+        # args=(session,) for the incremental drain thread.
+        kwargs = {} if kwargs is None else kwargs
+        return SimpleNamespace(
+            start=lambda: self.jobs.append(lambda: target(*args, **kwargs)))
 
     def drain(self):
         while self.jobs:
@@ -216,6 +223,14 @@ class CaptureHarness:
                 voicemsg_discard_sound=SimpleNamespace(play=Mock()),
                 voicemsg_pauserecording_sound=SimpleNamespace(play=Mock())),
             _stop_recorded_audio_preview=Mock(),
+            # Noise reduction is not under test in these harnesses: the real
+            # stop/discard paths call these, so they exist as no-op Mocks.
+            # Real start/cancel behavior is covered by the incremental suites
+            # (tests/test_incremental_denoise.py, tests/test_incremental_wiring.py).
+            _start_incremental_denoise=Mock(),
+            _cancel_incremental_denoise=Mock(),
+            # Same reason: _on_destroy invalidates fourth-option attempts.
+            _nr_invalidate_attempts=Mock(),
         )
         for name in ['_record_voice_system_btn', 'record_voice_message_btn',
                      '_voice_panel', '_pause_resume_btn', '_send_voice_btn', '_discard_voice_btn',
@@ -647,18 +662,13 @@ class TestUiWiring(unittest.TestCase):
         self.assertIn('self._record_voice_system_btn.SetLabel(i18n.t("record_voice_message_system_audio"))', src)
 
     def test_settings_interface_build_load_save_retranslate(self):
-        path = ROOT / 'client/ui/dialogs/settings_dialog.py'
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'SettingsDialog')
-        sources = [ast.unparse(n) for n in cls.body if isinstance(n, ast.FunctionDef)]
-        for marker in ['self._warn_system_audio_cb = wx.CheckBox',
-                       'self._warn_system_audio_cb.SetValue',
-                       'self._warn_system_audio_cb.GetValue',
-                       'self._warn_system_audio_cb.SetLabel']:
-            matches = [s for s in sources if marker in s]
-            self.assertTrue(matches, marker)
-            for source in matches:
-                self.assertIn('system_audio', source)
+        from ui.dialogs import confirmations_checklist as checklist
+        rows = dict(checklist.CONFIRMATIONS)
+        self.assertEqual(rows["warn_system_audio_recording"], "ui_warn_system_audio_recording")
+        src = (ROOT / 'client/ui/dialogs/settings_dialog.py').read_text(encoding='utf-8')
+        for call in ('confirmations_checklist.build(', 'confirmations_checklist.load(',
+                     'confirmations_checklist.store(', 'confirmations_checklist.relabel('):
+            self.assertIn(call, src)
 
     def test_late_mic_only_callback_cannot_write_into_new_mixed_buffer(self):
         _, _, start = find_function('_start_voice_recording')

@@ -54,6 +54,7 @@ class _I18n:
 
 class _Stub:
     on_voice_call_state_event = MainWindow.on_voice_call_state_event
+    _end_ringing_calls_from_state_event = MainWindow._end_ringing_calls_from_state_event
     _normalize_jid = staticmethod(MainWindow._normalize_jid)
     _chat_jids_equivalent = MainWindow._chat_jids_equivalent
     _jid_address_forms = MainWindow._jid_address_forms
@@ -357,6 +358,15 @@ def test_node_side_exposes_upgrade_and_scoped_ensure_ended():
     assert "'/api/:session/call/ensure-ended'" in ROUTES_SRC
     assert "'/api/:session/call/status'" in ROUTES_SRC
     assert "voipStack.requestVideoUpgrade()" in CONTROLLER_SRC
+    # A call link or group call is refused the A/V switch (670028): like the camera
+    # button of WhatsApp Web it turns the camera on with setCallVideoMute(false)
+    # unless the call's own video state is inactive for its mode.
+    upgrade = CONTROLLER_SRC[CONTROLLER_SRC.index("action === 'upgrade-video'"):]
+    upgrade = upgrade[: upgrade.index("action === 'status'")]
+    assert "WAWebVoipVideoStateUtils')?.isVideoStateInactiveForCallMode" in upgrade
+    assert "inactive(call.selfVideoState)" in upgrade
+    assert "call.selfVideoState !== undefined" in upgrade  # an unknown state keeps the switch
+    assert upgrade.index("setCallVideoMute(false)") < upgrade.index("voipStack.requestVideoUpgrade()")
     ensure = CONTROLLER_SRC[CONTROLLER_SRC.index("action === 'ensure-ended'"):]
     ensure = ensure[: ensure.index("return { handled: ended, stillLive: ended")]
     before_end = ensure[: ensure.index("voipStack.endCall(2, true)")]
@@ -637,3 +647,39 @@ def test_an_event_naming_this_account_never_becomes_the_calls_peer():
     event = dict(_event(is_video=False), peerJid="81@lid")
     stub.on_voice_call_state_event(event)
     assert stub._active_voice_call["peer_jid"] == PEER
+
+
+def test_a_voice_call_link_is_never_sent_to_the_video_switch(monkeypatch):
+    """WhatsApp refuses the switch of a voice link (670028); WinZapp says why
+    instead of posting upgrade-video."""
+    from core.call_links import call_link_is_voice_only
+
+    token = "AbCdEfGhIjKlMnOpQrStUv"
+    spoken = []
+    for link, tried in (("https://call.whatsapp.com/voice/" + token, False),
+                        ("https://call.whatsapp.com/video/" + token, True),
+                        ("", True)):
+        stub = _PromoteStub(response={})
+        stub.i18n = _I18n()
+        stub.output = lambda text, interrupt=False: spoken.append(text)
+        stub._active_voice_call["call_link"] = link
+        threads = []
+        monkeypatch.setattr(threading, "Thread",
+                            lambda *a, **k: threads.append(k) or SimpleNamespace(start=lambda: None))
+        stub.promote_call_to_video()
+        assert bool(threads) is tried
+        assert stub._call_upgrade_pending is tried
+    assert spoken == ["voice_call_link_no_video"]
+    assert call_link_is_voice_only("https://call.whatsapp.com/voice/" + token)
+    assert not call_link_is_voice_only("not a link")
+
+def test_a_stopped_remote_video_clears_the_window_image_only_for_that_call(monkeypatch):
+    calls = []
+    image = SimpleNamespace(SetBitmap=lambda bmp: calls.append(bmp))
+    active = {"identity": "A"}
+    stub = SimpleNamespace(call_video_image=image, _active_voice_call=active,
+                           _call_remote_video_rendered=True)
+    MainWindow._clear_call_remote_video(stub, expected_call={"identity": "B"})
+    assert calls == [] and stub._call_remote_video_rendered is True
+    MainWindow._clear_call_remote_video(stub, expected_call=active)
+    assert len(calls) == 1 and stub._call_remote_video_rendered is False

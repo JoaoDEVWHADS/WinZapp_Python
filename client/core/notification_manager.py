@@ -44,9 +44,10 @@ from app_paths import _is_frozen
 from core.i18n import I18n
 from core.mention_all import says_everyone
 from core.view_once import VIEW_ONCE_UNAVAILABLE_TYPE
+from core.sticker_sound import label_key
 from core.commerce import message_label as commerce_message_label
 from core.message_queue import PendingMessage
-from core.utils import looks_like_binary_blob, link_preview_text, is_voice_message, video_label
+from core.utils import has_binary_signature, link_preview_text, is_voice_message, video_label
 
 
 def _notif_duration(seconds) -> str:
@@ -101,7 +102,7 @@ def _extract_msg_text(msg: dict) -> str:
     text = msg_obj.get("conversation") or ""
     if not text:
         text = (msg_obj.get("extendedTextMessage") or {}).get("text") or ""
-    if looks_like_binary_blob(text):
+    if has_binary_signature(text):
         return ""
     return text
 
@@ -184,12 +185,12 @@ def format_notification_body(msg: dict, main_window, i18n) -> str:
     # ── Text ──────────────────────────────────────────────────────────────────
     if msg_type == "conversation":
         text = msg_obj.get("conversation") or ""
-        return i18n.t("notif_unsupported") if looks_like_binary_blob(text) else text
+        return i18n.t("notif_unsupported") if has_binary_signature(text) else text
 
     if msg_type == "extendedTextMessage":
         ext  = msg_obj.get("extendedTextMessage") or {}
         text = ext.get("text") or ""
-        if looks_like_binary_blob(text):
+        if has_binary_signature(text):
             return i18n.t("notif_unsupported")
         mentioned = (
             (msg.get("contextInfo") or {}).get("mentionedJid")
@@ -287,16 +288,18 @@ def format_notification_body(msg: dict, main_window, i18n) -> str:
 
     # ── Sticker ───────────────────────────────────────────────────────────────
     if msg_type == "stickerMessage":
-        return i18n.t("sticker")
+        return i18n.t(label_key(msg_obj.get("stickerMessage")))
 
     # ── View once (only on the phone — core/view_once.py) ─────────────────────
     if msg_type == VIEW_ONCE_UNAVAILABLE_TYPE:
         return i18n.t("view_once_message")
 
     # ── Channel invitation ────────────────────────────────────────────────────
-    from core import channel_invites
+    from core import channel_invites, group_invites
     if msg_type in channel_invites.INVITE_TYPES:
         return channel_invites.row_text(i18n, msg)
+    if msg_type in group_invites.INVITE_TYPES:
+        return group_invites.row_text(i18n, msg)
 
     # ── Contact ───────────────────────────────────────────────────────────────
     if msg_type == "contactMessage":
@@ -508,6 +511,20 @@ def format_locked_notification(unread_count: int, i18n, app_name="WinZapp") -> t
 
 # The SOUND_EVENTS key a reaction to one of your messages queues with.
 REACTION_SOUND_EVENT = "reaction_received"
+# ... and someone else's edit of a message (main_window/edit_alerts.py).
+EDIT_SOUND_EVENT = "message_edited_background"
+# A banner only: the virtual buffer has already played the message's sound and
+# said it (main_window/virtual_buffer_speech.py), so no sound and no spoken
+# stand-in for a banner Windows could not show.
+SILENT_SOUND_EVENT = "silent"
+
+
+def reaction_notifications_enabled(settings) -> bool:
+    """Settings > Notifications > "Notify reactions to your messages" (on by
+    default, issue #922). Off, a reaction to one of your messages is neither
+    spoken, played nor shown in a notification; it still appears on the
+    message and in the chat list."""
+    return ((settings or {}).get("general") or {}).get("notify_reactions", True) is not False
 
 
 def reaction_silenced_now(main_window, remote_jid: str) -> bool:
@@ -765,6 +782,28 @@ def toaster_aumid_candidates(app_id: str, fallback: str, packaged_aumid: str = "
         if aumid and aumid not in candidates:
             candidates.append(aumid)
     return candidates
+
+
+def hide_group_banners(history_items, notifier, group: str) -> int:
+    """Dismiss the on-screen banner of every toast of ``group``.
+
+    Removing a toast from the notification history takes it out of the
+    notification area but does not reliably dismiss a banner still showing:
+    the next toast then waited, queued behind that banner, until it timed
+    out (several seconds). ``ToastNotifier.hide`` is what dismisses it.
+    Best effort: a failure on one toast never stops the others. Returns how
+    many were hidden.
+    """
+    hidden = 0
+    for item in list(history_items or ()):
+        try:
+            if getattr(item, "group", None) != group:
+                continue
+            notifier.hide(item)
+            hidden += 1
+        except Exception:
+            continue
+    return hidden
 
 
 class _ClearRequest:
@@ -1060,6 +1099,15 @@ class NotificationManager:
         toaster = self._toaster
         if toaster is None:
             return
+        # Dismiss a banner that is still on screen first; see hide_group_banners.
+        try:
+            from winrt.windows.ui.notifications import ToastNotificationManager
+            hide_group_banners(
+                ToastNotificationManager.history.get_history_with_id(toaster._AUMID),
+                toaster.toastNotifier, self.TOAST_GRP,
+            )
+        except Exception:
+            logging.debug("[NotificationManager] hiding the banner failed", exc_info=True)
         try:
             toaster.remove_toast_group(self.TOAST_GRP)
             return
@@ -1119,7 +1167,8 @@ class NotificationManager:
             return
 
         main_window = getattr(self, "main_window", None)
-        if sound_event == REACTION_SOUND_EVENT and reaction_silenced_now(main_window, remote_jid):
+        if (sound_event in (REACTION_SOUND_EVENT, EDIT_SOUND_EVENT)
+                and reaction_silenced_now(main_window, remote_jid)):
             # Preferences or the vault can change while the reaction is queued.
             return
         sound_args = (remote_jid,) if sound_event is None else (remote_jid, sound_event)
@@ -1150,9 +1199,10 @@ class NotificationManager:
             # banner for the screen reader to read, so announce it ourselves.
             # A reaction keeps its own sound here: speech alone would not
             # tell it apart from an ordinary message.
-            if sound_event == REACTION_SOUND_EVENT:
+            if sound_event in (REACTION_SOUND_EVENT, EDIT_SOUND_EVENT):
                 wx.CallAfter(self._play_sound, *sound_args)
-            self._announce_unshown(title, body)
+            if sound_event != SILENT_SOUND_EVENT:
+                self._announce_unshown(title, body)
             return
         try:
             from windows_toasts import (
@@ -1315,7 +1365,8 @@ class NotificationManager:
             # two plain assignments follow it), so no banner reached the
             # screen — fall back to speaking it.
             print(f"[NotificationManager] send_worker error: {e}")
-            self._announce_unshown(title, body)
+            if sound_event != SILENT_SOUND_EVENT:
+                self._announce_unshown(title, body)
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -1367,10 +1418,15 @@ class NotificationManager:
         # for the sound half of a background notification — see
         # announce_background_message() for the spoken half.
         from core.quiet_hours import is_quiet_hours_active
-        if is_quiet_hours_active():
+        if is_quiet_hours_active() or sound_event == SILENT_SOUND_EVENT:
             return
         if sound_event == REACTION_SOUND_EVENT:
             self.main_window.reaction_received_sound.play()
+            return
+        if sound_event == EDIT_SOUND_EVENT:
+            play = getattr(self.main_window, "play_edited_background_sound", None)
+            if play is not None:
+                play(remote_jid)
             return
         if hasattr(self.main_window, "play_background_notification_sound"):
             self.main_window.play_background_notification_sound(remote_jid)
@@ -1399,6 +1455,8 @@ class NotificationManager:
         ).start()
 
     def _do_open(self, jid: str):
+        # A click wins over a chat the virtual buffer's chat keys chose.
+        getattr(self.main_window, "_virtual_buffer_forget_pending", lambda: None)()
         self.main_window.restore_window()
         # navigate_to_conversation captures unreadCount BEFORE starting its own
         # mark-as-read thread, so we must not start a competing thread here —

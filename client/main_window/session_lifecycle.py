@@ -468,6 +468,15 @@ class SessionLifecycleMixin:
 
         stop_typing_sound(self)
         if already_tearing_down:
+            # A preference changed since the owning teardown flushed (its
+            # WM_QUERYENDSESSION, say) is still on its timer.
+            # settings.json only: waiting for the shared files here would come
+            # out of the Windows budget below, and the owning teardown and the
+            # writer threads are already at them.
+            try:
+                self._write_pending_settings_file()
+            except Exception:
+                logging.exception("[%s] Failed to write the pending settings", phase)
             # Do NOT just get out of the way: returning here hands control
             # straight back to Windows, which terminates the process at once
             # - potentially two seconds into a teardown whose flush wait
@@ -531,6 +540,12 @@ class SessionLifecycleMixin:
             logging.exception("[%s] Failed to arm the _shutting_down safety timer",
                               phase)
 
+        try:
+            # First the local file, before the Node budget is spent: Windows
+            # may end the process before the flush below is reached.
+            self._write_pending_settings_file()
+        except Exception:
+            logging.exception("[%s] Failed to write the pending settings", phase)
         try:
             # Deliberately still on this thread: the caller is answering
             # Windows, and Windows may terminate the process the moment it
@@ -895,7 +910,20 @@ class SessionLifecycleMixin:
                     except Exception as e:
                         logging.warning("[profile-recovery] close-session failed: %s: %s",
                                         type(e).__name__, redact_credentials(str(e)))
-                self.wait_for_profile_release(session_name, timeout=20.0)
+                if self.wait_for_profile_release(session_name, timeout=20.0) is False:
+                    # Still held after the wait and the kill: copying now
+                    # would write under a running browser, which recreates the
+                    # directory and makes the restore fail half way
+                    # (2026-11-25). No restore happened, so the rung goes back.
+                    logging.error("[profile-recovery] the browser still holds "
+                                  "the profile — not restoring under it.")
+                    self._shutdown_audit("profile restore abandoned — the "
+                                         "browser still held the profile")
+                    self._set_profile_recovery_generation(generation)
+                    wx.CallAfter(self._announce_profile_beyond_repair)
+                    if on_give_up is not None:
+                        wx.CallAfter(on_give_up)
+                    return
                 if (getattr(self, "_qr_flood_halted", False)
                         or self._is_pairing_dialog_active()
                         or getattr(self, "_pairing_in_progress", False)):

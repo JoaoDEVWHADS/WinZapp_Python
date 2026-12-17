@@ -2,6 +2,7 @@
 fake neonize client. Without WhatsApp and without the DLL's retry calls."""
 import asyncio
 import base64
+import types
 import threading
 from types import SimpleNamespace as N
 
@@ -24,11 +25,11 @@ class Event:
 
     def __init__(self, msg_id="M1", error_code=None):
         self.MessageID, self.Ciphertext, self.IV = msg_id, b"cc", b"iv"
-        self.ErrorCode = error_code or 0
+        self.Error = types.SimpleNamespace(Code=error_code or 0)   # MediaRetryError
         self._error = error_code is not None
 
     def HasField(self, name):
-        assert name == "ErrorCode"
+        assert name == "Error"
         return self._error
 
 
@@ -411,3 +412,18 @@ def test_with_no_time_left_the_second_ask_is_not_made(monkeypatch):
     with pytest.raises(media_retry.RetriedUnreadable):
         run(s, keyed_image(), downloads([RuntimeError("403 forbidden")]))
     assert len(client.sent) == 1
+
+
+# ------------------------------------------- no media record (issue #1242)
+@pytest.mark.parametrize("stored", [{"type": "audio"}, {"type": "ptt"}, {"type": "image"}])
+def test_a_stored_media_message_without_a_record_answers_410_with_a_code(stored):
+    status, body = media_retry.missing_record_answer(stored)
+    assert status == 410
+    assert body["code"] == "media_details_missing"
+    assert media_retry.DETAILS_MISSING_CODE == body["code"]
+
+
+@pytest.mark.parametrize("stored", [None, {"type": "chat"}, {}])
+def test_an_unknown_or_text_message_stays_a_plain_404(stored):
+    status, body = media_retry.missing_record_answer(stored)
+    assert status == 404 and body["message"] == "media not found" and "code" not in body

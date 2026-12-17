@@ -88,7 +88,7 @@ def test_cross_instance_writes_preserve_other_provider(tmp_path):
             CredentialStore(tmp_path).set(provider, provider + "-secret")
         except Exception as exc:
             errors.append(exc)
-    threads = [threading.Thread(target=save, args=(p,)) for p in config.PROVIDERS]
+    threads = [threading.Thread(target=save, args=(p,)) for p in config.KEYED_PROVIDERS]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -96,15 +96,15 @@ def test_cross_instance_writes_preserve_other_provider(tmp_path):
         assert not thread.is_alive()
     assert not errors
     store = CredentialStore(tmp_path)
-    for provider in config.PROVIDERS:
+    for provider in config.KEYED_PROVIDERS:
         assert store.get(provider) == provider + "-secret"
 
 
 def test_every_provider_has_a_slot_and_unknown_ones_are_refused(tmp_path):
     store = CredentialStore(tmp_path)
-    for provider in config.PROVIDERS:
+    for provider in config.KEYED_PROVIDERS:
         store.set(provider, "secret-" + provider)
-    assert [bool(store.get(p)) for p in config.PROVIDERS] == [True] * len(config.PROVIDERS)
+    assert [bool(store.get(p)) for p in config.KEYED_PROVIDERS] == [True] * len(config.KEYED_PROVIDERS)
     for blob in (b"secret-claude", b"secret-groq", b"secret-openrouter"):
         assert blob not in store.data_path.read_bytes()
     with pytest.raises(CredentialError):
@@ -124,7 +124,7 @@ def test_global_preferences_are_opt_in_and_defaults_are_complete(tmp_path):
     assert p["order"] == list(config.PROVIDERS) and p["disabled"] == []
     assert p["consented"] == [] and all(p["kinds"].values())
     assert p["models"] == {name: spec.model for name, spec in config.PROVIDERS.items()}
-    assert p["auto_models"] == sorted(config.PROVIDERS)  # no model saved: all automatic
+    assert p["auto_models"] == sorted(config.KEYED_PROVIDERS)  # no model saved: all automatic
 
 
 def test_order_disabled_and_consent_are_validated_and_persisted(tmp_path):
@@ -160,6 +160,29 @@ def test_automatic_reading_defaults_on_without_overriding_a_saved_choice(tmp_pat
     assert config.preferences(app)["read_answers"] is False
     app.set("ai_media", {"read_answers": True})
     assert config.preferences(app)["read_answers"] is True
+
+
+def _prefs(**saved):
+    return config.preferences(type("App", (), {"get": staticmethod(lambda key: saved)})())
+
+
+def test_an_empty_chain_says_why_so_the_message_can_name_what_is_missing():
+    # Nothing is on with a key: the person has to set a provider up, whatever the media.
+    nothing = _prefs()
+    for kind in ("image", "video", "audio", "pdf", "writing"):
+        assert config.no_provider_category(nothing, kind, lambda p: False) == "providers_none"
+    # Only Groq is ready: it sees pictures and hears audio, but reads no PDF.
+    only_groq = _prefs(order=["groq", "claude"], disabled=["claude"])
+    has_key = lambda provider: provider in ("groq", "claude")
+    assert config.chain(only_groq, "pdf", has_key) == []
+    assert config.no_provider_category(only_groq, "pdf", has_key) == "providers_pdf"
+    # Only Claude is ready: pictures and PDF yes, audio no.
+    only_claude = _prefs(order=["claude", "groq"], disabled=["groq"])
+    assert config.chain(only_claude, "audio", has_key) == []
+    assert config.no_provider_category(only_claude, "audio", has_key) == "providers_audio"
+    # A key saved for a provider that is switched off does not count as ready.
+    assert config.no_provider_category(
+        _prefs(order=["groq"], disabled=["groq"]), "image", lambda provider: provider == "groq") == "providers_none"
 
 
 def test_the_chain_follows_the_order_skips_what_cannot_serve_and_prefers_the_first_answerer():
@@ -345,7 +368,7 @@ def test_oversized_response_is_bounded():
         request(FakeHTTP(FakeResponse(data=b"x" * (config.MAX_RESPONSE_BYTES + 1))))
 
 
-@pytest.mark.parametrize("provider", list(config.PROVIDERS))
+@pytest.mark.parametrize("provider", list(config.KEYED_PROVIDERS))
 def test_connection_test_sends_no_media_and_no_generation(provider):
     http = FakeHTTP()
     assert service.probe_connection(provider, config.PROVIDERS[provider].model, "secret",

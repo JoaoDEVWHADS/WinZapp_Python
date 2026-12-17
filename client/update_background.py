@@ -27,6 +27,7 @@ import wx
 import pending_install
 from core.dialog_foreground import message_box
 from update_package import discard_package, download_update_package
+from update_replace import ACTION_NOTIFY, ready_action
 
 SETTING = "background_update_downloads"
 
@@ -58,8 +59,8 @@ def may_interrupt_now(main_window) -> bool:
     may_run = getattr(main_window, "wpp_update_may_run_now", None)
     if callable(may_run) and not may_run():
         return False
-    in_call = getattr(main_window, "_voice_call_in_progress", None)
-    if callable(in_call) and in_call():
+    paused = getattr(main_window, "_background_work_paused", None)
+    if callable(paused) and paused():
         return False
     # Ringing: the popup may have been dismissed while the call still rings
     # in the call bar, so the calls themselves are asked, not only the dialogs.
@@ -159,6 +160,14 @@ class BackgroundDownloadMixin:
         if getattr(mw, "_shutting_down", False):
             discard_package(extract_dir)
             self._end_background_update()
+            return
+        if ready_action(getattr(mw, "settings", None)) == ACTION_NOTIFY:
+            # Settings > General, "when the download finishes": no question.
+            # The package waits like one left with "Install later", and a
+            # newer release may replace it (update_replace.py).
+            self._pending_install = (args, extract_dir)
+            mw.output(pending_install.ready_text(mw, args[0]), interrupt=False)
+            pending_install.refresh_menu(mw)
             return
         if not may_interrupt_now(mw):
             wx.CallLater(self._READY_RETRY_MS, self._install_downloaded_update,

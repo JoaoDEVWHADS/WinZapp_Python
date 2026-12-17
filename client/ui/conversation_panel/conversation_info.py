@@ -53,6 +53,14 @@ class ConversationInfoMixin:
         if self._is_recording:
             self._toggle_pause_recording(event)
             return
+        # Like the other single-message shortcuts with "bulk shortcuts" on:
+        # the selection is pinned, or unpinned when all of it already is.
+        if self._bulk_shortcuts_enabled() and self.selected_messages:
+            if self._selection_all_pinned():
+                self._on_mass_unpin_messages(event)
+            else:
+                self._on_mass_pin_messages(event)
+            return
         index = self.messages_list.GetFirstSelected()
         if index < 0:
             index = self.messages_list.GetFocusedItem()
@@ -65,12 +73,18 @@ class ConversationInfoMixin:
 
     # ── Conversation / group data ────────────────────────────────────────────
 
-    def _show_conversation_data(self, event=None, chat=None):
+    def _on_open_media_tab(self, event=None, chat=None):
+        """Alt+Shift+X: the conversation data window, already on its Media tab."""
+        if chat is None and self.conversation is None:
+            return
+        self._show_conversation_data(chat=chat, initial_tab="media")
+
+    def _show_conversation_data(self, event=None, chat=None, initial_tab=None):
         target = chat if chat is not None else self.conversation
         if target is None:
             return
         from ui.dialogs.conversation_data_dialog import ConversationDataDialog
-        dlg = ConversationDataDialog(self.main_window, target)
+        dlg = ConversationDataDialog(self.main_window, target, initial_tab=initial_tab)
         dlg.ShowModal()
         dlg.Destroy()
 
@@ -141,6 +155,7 @@ class ConversationInfoMixin:
         conversation = self.conversation
         if conversation is None or conversation.get("remoteJid") != jid:
             return
+        self._group_size_known = (jid, size)  # the status bar's participant count
         note = group_size_note(self.main_window, conversation, size)
         try:
             if self._conv_data_btn.GetNote() != note:

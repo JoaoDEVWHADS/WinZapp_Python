@@ -9,22 +9,31 @@ import wx
 from app_paths import global_dir
 from app_settings import AppSettings
 from core.ai_credentials import CredentialError, CredentialStore, store_for_translation
+from core.ai_media import config as ai_config
 from core.ai_media.auto import day_key
 from core.ai_media.errors import DescriptionError
 from core.ai_media.service import RequestToken, submit
 from core.message_translation import (
-    CUSTOM, DISPLAY_SEPARATE, MAX_TEXT_CHARS, NO_AGE_LIMIT_MINUTES, PAUSE_SECONDS,
-    TranslationSettings, automatic_candidate, chat_allows_automatic, credential_id,
-    message_identity, message_text, pauses_automatic, preferences,
-    reserve_automatic_request, translate, translated_body, translation_model_ready,
+    DISPLAY_SEPARATE, MAX_TEXT_CHARS, NO_AGE_LIMIT_MINUTES, PAUSE_SECONDS,
+    TranslationSettings, automatic_candidate, chat_allows_automatic, counts_against_limit,
+    credential_id, message_identity, message_text, not_ready_key, pauses_automatic, preferences,
+    reserve_automatic_request, sends_text_out, translated_body,
+    translation_model_ready, uses_key,
+)
+from core.translation_fallback import (
+    alternate, alternates, awaiting_consent, key_of, switches_provider, translate_chain,
 )
 from core.utils import link_preview_text
-from ui.dialogs.translation_settings import LABELS
+from core.voice_translation import is_translatable_voice
+from ui.dialogs.translation_settings import ORDER, provider_label
 from ui.shortcut_bindings import popup_item_label
 
 _OPT_IN = "automatic_text_translation_chats"
 _RESULT_LIMIT = 128
 _QUEUE_LIMIT = 50
+# Pausing faults of the offline model: not a provider refusal, so the
+# generic paused message would name a false cause.
+_LOCAL_FAULTS = ("ai_error_translation_local_load", "ai_error_translation_engine_missing")
 _BUSY_RETRY_MS = 1000
 
 
@@ -103,7 +112,7 @@ class TranslationActionsMixin:
 
     def _append_translation_chat_item(self, menu, jid):
         config = self._translation_settings()
-        if not config.automatic or config.provider not in LABELS or self.main_window.is_chat_locked(jid):
+        if not config.automatic or config.provider not in ORDER or self.main_window.is_chat_locked(jid):
             return
         enabled = self._automatic_translation_enabled(jid, config)
         label = "translation_auto_off" if enabled else "translation_auto_on"
@@ -118,8 +127,8 @@ class TranslationActionsMixin:
             return
         saved = dict(self._translation_chats())
         enabled = self._automatic_translation_enabled(jid, config)
-        if not enabled:
-            prompt = t("translation_auto_confirm").format(provider=LABELS[config.provider])
+        if not enabled and sends_text_out(config.provider):
+            prompt = t("translation_auto_confirm").format(provider=provider_label(t, config.provider))
             if wx.MessageBox(prompt, t("translation_auto_on"), wx.YES_NO | wx.NO_DEFAULT, self) != wx.YES:
                 return
         for address in (key, jid, getattr(mw, "_phone_to_lid", {}).get(key)):
@@ -144,13 +153,15 @@ class TranslationActionsMixin:
         t = mw.i18n.t
         text = message_text(message)
         if not text:
+            if is_translatable_voice(message):
+                self._on_translate_voice_message(message)
             return
         config = self._translation_settings()
         if not config.provider:
             mw.output(t("translation_not_configured"))
             return
         if not translation_model_ready(config):
-            mw.output(t("translation_test_required"))
+            mw.output(t(not_ready_key(config)))
             return
         jid = (self.conversation or {}).get("remoteJid", "")
         if not jid or self._translation_chat_hidden(jid):
@@ -165,10 +176,11 @@ class TranslationActionsMixin:
         if getattr(self, "_manual_translation", None) is not None:
             mw.output(t("ai_error_busy"))
             return
-        provider = LABELS.get(config.provider, config.provider)
+        provider = provider_label(t, config.provider)
         # A locked chat's text leaves WhatsApp only with fresh consent, asked
-        # each time like the AI media window does (ai_locked_consent).
-        if mw.is_chat_locked(jid):
+        # each time like the AI media window does (ai_locked_consent). The
+        # offline model sends it nowhere.
+        if mw.is_chat_locked(jid) and sends_text_out(config.provider):
             answer = wx.MessageBox(
                 t("translation_locked_confirm").format(provider=provider), t("translation_message"),
                 wx.YES_NO | wx.NO_DEFAULT, self)
@@ -178,6 +190,7 @@ class TranslationActionsMixin:
                     or (self.conversation or {}).get("remoteJid") != jid):
                 return
         token = self._manual_translation = RequestToken()
+        offered = []
 
         def complete(answer, error):
             self._manual_translation = None
@@ -190,6 +203,8 @@ class TranslationActionsMixin:
             if current is None or message_text(current) != text:
                 return
             if error:
+                if self._offer_translation_fallback(config, error, text, token, complete, jid, offered):
+                    return
                 mw.output(t(error))
             else:
                 self._present_translation(jid, key, config, text, answer, message=current, manual=True)
@@ -201,7 +216,53 @@ class TranslationActionsMixin:
         else:
             mw.output(t("translation_sending").format(provider=provider))
 
-    def _submit_translation(self, config, text, token, complete, *, automatic=None):
+    def _offer_translation_fallback(self, config, error, text, token, complete, jid, offered):
+        """A manual translation failed for a reason another provider may not
+        share: ask once whether to send the text to the next provider of the AI
+        media order, then try it. True when that new attempt started. Never for
+        an offline model, a service or a custom endpoint, and never twice for
+        one request (``offered``)."""
+        mw = self.main_window
+        t = mw.i18n.t
+        if offered or not sends_text_out(config.provider) or not switches_provider(error):
+            return False
+        offered.append(True)
+        try:
+            ai = ai_config.preferences(self._translation_app())
+            vault = CredentialStore(global_dir())
+            waiting = awaiting_consent(config, ai, vault)
+            if not waiting:
+                return False
+            provider = waiting[0]
+            key = key_of(vault, provider)
+        except (OSError, RuntimeError, CredentialError):
+            return False
+        answer = wx.MessageBox(
+            t("translation_fallback_consent").format(
+                failed=provider_label(t, config.provider), reason=t(str(error)),
+                provider=provider_label(t, provider)),
+            t("translation_message"), wx.YES_NO | wx.NO_DEFAULT, self)
+        if (answer != wx.YES or getattr(mw, "_shutting_down", False)
+                or self._translation_chat_hidden(jid)
+                or (self.conversation or {}).get("remoteJid") != jid):
+            return False
+        # A locked chat's consent is asked every time and never remembered.
+        self._translation_app().update(
+            "ai_media", lambda old: ai_config.remember_consent(old, "text", [provider],
+                                                               mw.is_chat_locked(jid)))
+        self._manual_translation = token
+        self._submit_translation(config, text, token, complete,
+                                 others=[(alternate(config, provider), key)])
+        mw.output(t("translation_sending").format(provider=provider_label(t, provider)))
+        return True
+
+    def _submit_translation(self, config, text, token, complete, *, automatic=None, others=None):
+        # A locked chat's text left WhatsApp only for the provider the person confirmed:
+        # another one is never tried silently, only through the question
+        # (_offer_translation_fallback), which is asked every time.
+        jid = automatic[0] if automatic is not None else (self.conversation or {}).get("remoteJid", "")
+        locked = self.main_window.is_chat_locked(jid)
+
         def work():
             if automatic is not None:
                 jid, message = automatic
@@ -211,24 +272,42 @@ class TranslationActionsMixin:
                         or message_text(message) != text
                         or not self._automatic_translation_enabled(jid, config)):
                     raise DescriptionError("cancelled")
-            try:
-                provider = credential_id(config)
-                key = store_for_translation(CredentialStore(global_dir()), provider).get(provider)
-            except CredentialError:
-                raise DescriptionError("credentials") from None
-            if automatic is not None and (key or config.provider in CUSTOM):
+            key = ""
+            if uses_key(config.provider):
+                try:
+                    provider = credential_id(config)
+                    key = store_for_translation(CredentialStore(global_dir()), provider).get(provider)
+                except CredentialError:
+                    raise DescriptionError("credentials") from None
+            if automatic is not None and counts_against_limit(config, key):
                 reserve_automatic_request(self._translation_app(), config)
                 if (message_text(message) != text or not self._automatic_translation_enabled(jid, config)):
                     raise DescriptionError("cancelled")
-            return translate(config, key, text, token)
+            alternatives = others if others is not None else (
+                [] if locked else self._translation_alternates(config))
+            return translate_chain(config, key, text, token, alternatives)
 
         submit(work, lambda answer, error: wx.CallAfter(complete, answer, error))
+
+    def _translation_alternates(self, config):
+        """The other AI providers to try when ``config``'s refuses (the AI
+        media order; only those the person agreed to send text to). Read on the
+        worker thread: the settings lock may be held for a moment."""
+        if config.provider not in ai_config.KEYED_PROVIDERS:
+            return []  # the offline model, a service or a custom endpoint: no key to read
+        try:
+            ai = ai_config.preferences(self._translation_app())
+            return alternates(config, ai, CredentialStore(global_dir()))
+        except (OSError, RuntimeError):
+            return []
 
     def _set_translation_view(self, config):
         previous = getattr(self, "_translation_view_config", None)
         if previous is not None and (
-                previous.provider, previous.base_url, previous.model, previous.language
-        ) != (config.provider, config.base_url, config.model, config.language):
+                previous.provider, previous.base_url, previous.model, previous.language,
+                previous.source_language,
+        ) != (config.provider, config.base_url, config.model, config.language,
+              config.source_language):
             getattr(self, "_translation_results", {}).clear()
         self._translation_view_config = config
         self._translation_display = config.display
@@ -268,9 +347,14 @@ class TranslationActionsMixin:
         if msg.get("messageType") == "extendedTextMessage":
             ext = (msg.get("message") or {}).get("extendedTextMessage") or {}
             framed = lambda text: link_preview_text(ext, text, self.main_window)  # noqa: E731
+        voice_text = None
+        if not message_text(msg) and is_translatable_voice(msg):
+            voice_fn = getattr(self, "_voice_translation_text", None)
+            voice_text = voice_fn(msg) if callable(voice_fn) else None
         return translated_body(
             body, results, msg, self.main_window.i18n.t, getattr(self, "_translation_display", None),
-            shown=lambda text: self._translation_for_reading(msg, text), framed=framed)
+            shown=lambda text: self._translation_for_reading(msg, text), framed=framed,
+            text=voice_text)
 
     def _present_translation(self, jid, key, config, original, answer, *, message, manual=False):
         self._set_translation_view(config)
@@ -373,7 +457,13 @@ class TranslationActionsMixin:
         elif pauses_automatic(error):
             self._translation_paused_until = time.monotonic() + PAUSE_SECONDS
             self._translation_queue.clear()
-            mw.output(t("translation_auto_paused"))
+            if str(error) in _LOCAL_FAULTS:
+                # the offline model, not the provider: never blame the
+                # provider; say that it paused, then the real cause
+                mw.output(t("translation_auto_paused_local"))
+                mw.output(t(str(error)))
+            else:
+                mw.output(t("translation_auto_paused"))
 
     def _next_translation_entry(self):
         """The next queued message still worth translating, or None. Stale

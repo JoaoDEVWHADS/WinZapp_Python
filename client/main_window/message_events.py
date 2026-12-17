@@ -6,12 +6,16 @@ available here.
 """
 
 import logging
-import threading
 import time
 import wx
+from core import deleted_chats
+from core.away_mode import away_enabled, away_minutes, should_mark_open_chat_read, stay_online_enabled
+from core.system_idle import system_idle_seconds
 from main_window.typing_feedback import dismiss_typing_message
 from core.jid_device import strip_device_suffix
 from core.jid_alias_guard import lid_phone_pair_allowed, retire_cross_self_aliases
+from core.group_jid import is_legacy_hyphenated_group
+from core.profile_names import apply_profile_name
 from core.phone_variants import brazilian_variant_chat_jid
 from core.message_stars import apply_remote_star, merge_star_state
 from core.conversation_view import (
@@ -29,6 +33,8 @@ from main_window.message_rules import (
     is_countable_message,
     own_message_marks_chat_read,
 )
+from core.meta_ai import RICH_REPLY_FLAG, is_meta_ai_jid
+from main_window.meta_ai_replies import MetaAiRepliesMixin
 from core.message_edit import (
     apply_caption_edit,
     is_edit_event,
@@ -50,6 +56,7 @@ from core.utils import (
     prune_message_record,
     reaction_targets_status,
 )
+from core.remote_message_state import chat_aliases
 from core.transcription import stored as stored_transcription
 
 
@@ -89,9 +96,14 @@ class MessageEventsMixin:
         # (core.transcription.stored), but this dict is the one on screen.
         existing.pop(stored_transcription.TRANSCRIPTION_KEY, None)
 
+        aliases = set(chat_aliases(self, remote_jid))
+        record_jid = (existing.get("key") or {}).get("remoteJid")
+        if isinstance(record_jid, str) and record_jid:
+            aliases |= chat_aliases(self, record_jid)
+
         def _bg_persist():
             try:
-                self.db.insert_message(remote_jid, existing)
+                self.db.persist_revoked_message(remote_jid, existing, aliases)
             except Exception as e:
                 logging.error(f"[_apply_remote_revoke] Failed to persist revoked message: {e}")
         self._msg_bg_executor.submit(_bg_persist)
@@ -443,6 +455,8 @@ class MessageEventsMixin:
             logging.info("[edit] caption edit %s for %s in %s", caption_result,
                          ((existing.get("key") or {}).get("id") or "")[:22], remote_jid)
             self._persist_and_repaint_edit(existing, remote_jid)
+            if caption_result == "changed":
+                self._maybe_notify_edit(remote_jid, existing)
             return
 
         def _text_of(m):
@@ -484,7 +498,9 @@ class MessageEventsMixin:
 
         existing["message"]     = incoming.get("message")
         existing["messageType"] = incoming.get("messageType", existing.get("messageType"))
-        existing["_edited"]     = True
+        if not (is_meta_ai_jid(remote_jid) or existing.get(RICH_REPLY_FLAG)
+                or incoming.get(RICH_REPLY_FLAG)):
+            existing["_edited"] = True
 
         def _bg_persist():
             try:
@@ -496,6 +512,8 @@ class MessageEventsMixin:
         if hasattr(self, "conversations_panel"):
             wx.CallAfter(self.conversations_panel.refresh_active_conversation_messages)
         self._schedule_set_chats()
+        # Someone else's edit: its sound and announcement (main_window/edit_alerts.py).
+        self._maybe_notify_edit(remote_jid, existing)
 
     def _live_events_ready(self) -> bool:
         """True once it is safe to let a live WebSocket event mutate self.chats.
@@ -595,6 +613,9 @@ class MessageEventsMixin:
         my_jid = self._normalize_jid(getattr(self, "my_jid", ""))
         my_lid = getattr(self, "my_lid", "")
         is_group_jid = remote_jid.endswith("@g.us")
+        if is_legacy_hyphenated_group(remote_jid):
+            # A real old-style group: never a phantom built from a number.
+            return remote_jid, from_me
 
         digits_self_referential = bool(part_digits and remote_digits == part_digits)
         is_self_referential = digits_self_referential and (
@@ -734,7 +755,7 @@ class MessageEventsMixin:
         remote_jid, from_me = self._redirect_self_chat_artifact(remote_jid, key, from_me)
 
         # Learn/update presence pushName map from incoming message
-        if not from_me and self._learn_sender_name(msg):
+        if not from_me and self._learn_sender_name(msg, live=True):
             self._schedule_save(contacts_dirty=True)
 
         # Extract mapping and mentions from incoming messages
@@ -848,16 +869,10 @@ class MessageEventsMixin:
         # new message — that is what WhatsApp itself does.  Without lifting the
         # deleted flag here the chat would be re-created in self.chats but
         # filtered out of every list, so the message would arrive invisibly.
-        if remote_jid in self._deleted_chats:
-            self._deleted_chats.discard(remote_jid)
-            alt = (getattr(self, "_phone_to_lid", {}).get(remote_jid)
-                   or getattr(self, "_lid_to_phone", {}).get(remote_jid))
-            if alt:
-                self._deleted_chats.discard(alt)
-            if hasattr(self, "db") and self.db is not None:
-                self.db.set_metadata_json("deleted_chats", list(self._deleted_chats))
-            logging.info("[on_new_message] %s was deleted locally — restored by a new message.",
-                         remote_jid)
+        # Every form of the person: a chat deleted under the number and
+        # written to again under its @lid or the other 8/9-digit form stayed
+        # hidden (core/deleted_chats.py).
+        deleted_chats.restore(self, remote_jid)
 
         # A chat "Nova conversa" created under one Brazilian 8/9-digit form of
         # the number, while the chat WhatsApp generates for the first message
@@ -900,7 +915,13 @@ class MessageEventsMixin:
                 # Unlike chats created by get_remote_chats() at sync time, a
                 # group first seen via a live socket event has no name yet —
                 # without this it stays "unnamed" until the next full sync.
-                self._resolve_group_name_async(remote_jid)
+                # A name announced before the first message (Neonize's
+                # JoinedGroupEv arrives ahead of it) waits in the cache.
+                known_name = getattr(self, "_group_name_cache", {}).get(remote_jid, "")
+                if known_name:
+                    self.chats[remote_jid]["name"] = known_name
+                else:
+                    self._resolve_group_name_async(remote_jid)
 
         chat = self.chats[remote_jid]
         # live=True: this is the funnel for events happening now, the only one
@@ -972,6 +993,21 @@ class MessageEventsMixin:
                 for r in records:
                     if not r.get("_local_pending"):
                         continue
+                    if r.get("_incremental_preparing"):
+                        # A recorded voice note the incremental
+                        # noise-reduction machinery still holds pre-enqueue:
+                        # it has no send in flight, so no echo can belong to
+                        # it — and with a natively blocked cleaner this
+                        # window can stretch indefinitely, in which time it
+                        # would steal the echo of any other pending audio of
+                        # the same type (matched in order). The flag is
+                        # cleared at the real hand-off to the MessageQueue,
+                        # but the controller's state is the authority: a
+                        # record whose transfer already completed is NEVER
+                        # skipped on a stale flag.
+                        controller = getattr(self, "_incremental_controller", None)
+                        if controller is None or controller.is_preparing(r.get("_local_id")):
+                            continue
                     r_type = r.get("messageType", "")
                     if incoming_type in _text_types:
                         if r_type not in _text_types:
@@ -1121,24 +1157,37 @@ class MessageEventsMixin:
         # A reply carries the text it quotes: an "Aguardando mensagem" it
         # answers can show that text now (core/quote_recovery.py).
         self._recover_quoted_placeholder(remote_jid, records, msg)
+        MetaAiRepliesMixin._watch_meta_ai_reply(self, remote_jid, msg)
         if is_call_log(msg):
             self._watch_pending_call_log(remote_jid, msg)
             self._refresh_calls_tab()
 
         # ── Update unread count (only for messages we received) ───────────────
         # System events never count as unread — see is_countable_message().
-        if not from_me and is_countable_message(msg):
-            # Don't increment unread for the conversation already open — it is
-            # immediately visible to the user and will be marked as read.
+        incoming = not from_me and is_countable_message(msg)
+        if incoming:
+            ui = getattr(self, "settings", {}).get("user_interface", {})
+            idle = system_idle_seconds() if stay_online_enabled(ui) else None
+            if idle is not None:
+                # Read receipts require recent input, even if presence stays
+                # online during playback or the WinZapp Away switch is off.
+                away = idle >= away_minutes(ui) * 60
+            else:
+                # Without system idle data, keep the usual open-chat rules.
+                away = getattr(self, "is_user_away", lambda: False)()
             _cp   = getattr(self, "conversations_panel", None)
             _open = (
                 conversation_in_view(_cp)
                 and _cp.conversation.get("remoteJid") == remote_jid
+                # not while another chat is chosen with the chat keys and
+                # waiting to open (main_window/virtual_buffer_chats.py)
+                and getattr(self, "_virtual_buffer_open_chat_in_view", lambda: True)()
             )
             _visible = (
                 not getattr(self, "_window_hidden", False)
                 and self.IsShown()
                 and not self.IsIconized()
+                and not away
             )
             if not (_open and _visible):
                 chat["unreadCount"] = int(chat.get("unreadCount") or 0) + 1
@@ -1216,11 +1265,7 @@ class MessageEventsMixin:
                 self._maybe_auto_ai_media(remote_jid, msg)
 
         # ── Send notification ─────────────────────────────────────────────────
-        if from_me:
-            return
-        # System events never trigger a sound/toast/AO2 announcement either —
-        # see is_countable_message().
-        if not is_countable_message(msg):
+        if not incoming:
             return
 
         panel = getattr(self, "conversations_panel", None)
@@ -1254,21 +1299,6 @@ class MessageEventsMixin:
         # precedence over archived-chat silence.
         archived = self.is_chat_archived(remote_jid) and not locked
         priority = muted and self._is_reply_or_mention_of_me(msg, remote_jid)
-        if muted and not priority and self.settings.get("general", {}).get(
-            "keep_muted_chats_silent_when_open", True
-        ):
-            return
-
-        from core.notification_manager import (
-            format_notification_title, format_notification_body,
-            format_foreground_message, format_locked_notification,
-        )
-        from core.foreground_sound import (
-            SCOPE_ACTIVE, SCOPE_OTHER, play_foreground_message_sound,
-        )
-
-        body  = format_notification_body(msg, self, self.i18n)
-
         # Check if the WinZapp window is currently active/focused
         window_active = (
             not getattr(self, "_window_hidden", False)
@@ -1277,22 +1307,36 @@ class MessageEventsMixin:
             and self.IsActive()
         )
 
-        if window_active:
-            speech = self.settings.get("speech_content", {})
-            # Determine if the incoming message is for the currently-open conversation
-            cp = getattr(self, "conversations_panel", None)
-            # A conversation left open behind another panel is not "the
-            # current one": no current-chat sound, no read mark.
-            in_view = conversation_in_view(cp)
-            current_jid = (
-                cp.conversation.get("remoteJid", "") if in_view else ""
+        always_silent = muted and not priority and self.settings.get("general", {}).get(
+            "keep_muted_chats_silent_when_open", True
+        )
+        is_current_conv = self._is_open_conversation(remote_jid)
+        # Read before notification filters. The read command clears old toasts
+        # on the UI thread and already sends its network request in the background.
+        if idle is not None:
+            mark_read = not away
+        else:
+            tracking = away_enabled(ui)
+            if always_silent and not tracking:
+                return
+            mark_read = is_current_conv and should_mark_open_chat_read(
+                enabled=tracking, away=away, window_active=window_active,
+                focused_seconds=time.time() - getattr(self, "_last_activation_time", 0),
             )
-            is_current_conv = (
-                cp._matches_open_conversation(remote_jid)
-                if in_view and hasattr(cp, "_matches_open_conversation")
-                else (current_jid == remote_jid and bool(current_jid))
-            )
+        if mark_read:
+            self.mark_conversation_as_read(remote_jid, True)
 
+        if always_silent:
+            return
+
+        from core.notification_manager import (
+            SILENT_SOUND_EVENT, format_notification_title, format_notification_body,
+            format_locked_notification,
+        )
+
+        body  = format_notification_body(msg, self, self.i18n)
+
+        if window_active:
             # Muted + not the open conversation: stay silent even with the
             # window active (the "keep silent when open" setting only ever
             # exempts the chat that is actually open right now) — unless
@@ -1308,50 +1352,25 @@ class MessageEventsMixin:
                 return
 
             # A burst of messages arriving at once sounds and speaks for its
-            # first few only (core/notification_burst.py). The open
-            # conversation is still marked as read below.
+            # first few only (core/notification_burst.py).
             quiet = not notification_allowed(self)
             if quiet and not is_current_conv:
                 return
 
-            if locked and not is_current_conv:
-                self.message_foreground_sound.play()
-                if speech.get("speak_other_conv_messages", True):
-                    private_title, private_body = format_locked_notification(
-                        effective_unread_count(chat), self.i18n, self.app_name
-                    )
-                    self.output(f"{private_title}: {private_body}")
-                return
-
             if is_current_conv:
-                # Scenario 1: message in the ACTIVE conversation
-                # Play current-conversation sound (always), speak "Sender: body"
-                # via AO2 only when speak_active_conv_messages is on. Neither of
-                # these is the background toast this function's general.
-                # notifications_enabled setting is meant to gate — see below.
+                # Scenario 1: message in the ACTIVE conversation. Neither the
+                # sound nor the speech is the background toast this function's
+                # general.notifications_enabled setting is meant to gate.
                 if not quiet:
-                    play_foreground_message_sound(self, SCOPE_ACTIVE, remote_jid)
-                    if speech.get("speak_active_conv_messages", True):
-                        self.output(format_foreground_message(msg, self, self.i18n, body))
-                # Mark the active conversation as read immediately, but only if the
-                # window has been focused for at least 5 seconds (to prevent marking
-                # startup/offline messages as read automatically).
-                last_act = getattr(self, "_last_activation_time", 0)
-                if time.time() - last_act >= 5.0:
-                    threading.Thread(
-                        target=self.mark_conversation_as_read,
-                        args=(remote_jid, True),
-                        daemon=True,
-                    ).start()
+                    self._sound_and_speak_incoming(
+                        msg, remote_jid, chat, body, locked=False,
+                        is_current_conv=True, speak=self.output)
             else:
-                # Scenario 2: message in a DIFFERENT conversation (window active)
-                # Play foreground sound (always), speak "Nova mensagem de X: body"
-                # via AO2 only when speak_other_conv_messages is on.
-                play_foreground_message_sound(self, SCOPE_OTHER, remote_jid)
-                if speech.get("speak_other_conv_messages", True):
-                    title = format_notification_title(msg, self, self.i18n)
-                    spoken = self.i18n.t("fg_new_msg").format(name=title) + f": {body}"
-                    self.output(spoken)
+                # Scenario 2: message in a DIFFERENT conversation (window
+                # active), or in a locked chat that is not the open one.
+                self._sound_and_speak_incoming(
+                    msg, remote_jid, chat, body, locked=locked,
+                    is_current_conv=False, speak=self.output)
             return  # never send system toast when window is active
 
         # Window is not focused: a muted chat is never "open" from here, so
@@ -1367,6 +1386,16 @@ class MessageEventsMixin:
             log_background_skip("archived chat")
             return
 
+        # The virtual buffer speaks and sounds it itself, in the speech mode
+        # the user picked, and shows a toast only when asked to: None while
+        # it is off (main_window/virtual_buffer_speech.py).
+        buffer_incoming = getattr(self, "_virtual_buffer_incoming", None)
+        buffer_answer = (buffer_incoming(msg, remote_jid, chat, body, locked)
+                         if buffer_incoming is not None else None)
+        if buffer_answer == "done":
+            return
+        buffer_spoke = buffer_answer == "toast"
+
         # Send system toast notification. general.notifications_enabled is
         # the ONLY thing this controls — it used to gate the whole function
         # above this point too, silently killing the foreground sounds/
@@ -1377,7 +1406,8 @@ class MessageEventsMixin:
             log_background_skip("background notifications are off in Settings")
             return
         # Same burst limit as the foreground: sound, speech and toast alike.
-        if not notification_allowed(self):
+        # The virtual buffer has counted this message already.
+        if not buffer_spoke and not notification_allowed(self):
             log_background_skip("burst limit")
             return
         from core.notification_manager import (
@@ -1387,7 +1417,7 @@ class MessageEventsMixin:
         # own private wording at every level but "sound only".
         level = notification_content_level(self.settings)
         if level == "sound":
-            if hasattr(self, "notification_manager"):
+            if hasattr(self, "notification_manager") and not buffer_spoke:
                 self.notification_manager.send_sound_only(remote_jid)
             return
         if locked:
@@ -1423,10 +1453,13 @@ class MessageEventsMixin:
         if should_speak_background_message(
             self.settings, hasattr(self, "notification_manager")
         ):
-            # Spoken as "New message from <name>" already, so at "name" the
-            # neutral line would only repeat it.
-            spoken_body = "" if (level == "name" and not locked) else body
-            announce_background_message(self, self.i18n, title, spoken_body)
+            # No toast at all (tray icon off). The virtual buffer has spoken
+            # already; otherwise this line is the only announcement. Spoken
+            # as "New message from <name>" already, so at "name" the neutral
+            # line would only repeat it.
+            if not buffer_spoke:
+                spoken_body = "" if (level == "name" and not locked) else body
+                announce_background_message(self, self.i18n, title, spoken_body)
             return
 
         # The unread suffix is deliberately NOT baked in here — see
@@ -1450,9 +1483,66 @@ class MessageEventsMixin:
                 "[notif-timing] %s: %.0fms from arrival to enqueue.",
                 remote_jid, (time.monotonic() - arrived_at) * 1000,
             )
-        self.notification_manager.send(title, body, remote_jid, msg_key=msg.get("key"))
+        self.notification_manager.send(
+            title, body, remote_jid, msg_key=msg.get("key"),
+            sound_event=SILENT_SOUND_EVENT if buffer_spoke else None)
 
-    def _learn_sender_name(self, msg: dict) -> bool:
+    def _is_open_conversation(self, remote_jid: str) -> bool:
+        """Whether *remote_jid* is the chat open on screen. A conversation
+        left open behind another panel is not "the current one": no
+        current-chat sound, no read mark."""
+        # A chat chosen with the virtual buffer's chat keys and not opened
+        # yet sounds as the open one; the chat left open behind it does not.
+        is_pending = getattr(self, "_virtual_buffer_is_pending", None)
+        if is_pending is not None and self._virtual_buffer_pending_chat() is not None:
+            return is_pending(remote_jid)
+        cp = getattr(self, "conversations_panel", None)
+        if not conversation_in_view(cp):
+            return False
+        if hasattr(cp, "_matches_open_conversation"):
+            return cp._matches_open_conversation(remote_jid)
+        current_jid = cp.conversation.get("remoteJid", "")
+        return bool(current_jid) and current_jid == remote_jid
+
+    def _sound_and_speak_incoming(self, msg: dict, remote_jid: str, chat, body: str,
+                                  *, locked: bool, is_current_conv: bool, speak,
+                                  show_body: bool = True) -> None:
+        """The sound and speech of an incoming message heard in the app (the
+        window in front, or the virtual buffer from the background): the open
+        chat's sound and "Sender: body", or another chat's sound and "New
+        message from X: body", each spoken only when Settings > Speech asks.
+        A locked chat that is not the open one keeps its private wording.
+        Without *show_body* only "New message from X" is said."""
+        from core.foreground_sound import (
+            SCOPE_ACTIVE, SCOPE_OTHER, play_foreground_message_sound,
+        )
+        from core.notification_manager import (
+            format_foreground_message, format_locked_notification,
+            format_notification_title,
+        )
+        speech = self.settings.get("speech_content", {})
+        if locked and not is_current_conv:
+            self.message_foreground_sound.play()
+            if speech.get("speak_other_conv_messages", True):
+                private_title, private_body = format_locked_notification(
+                    effective_unread_count(chat), self.i18n, self.app_name
+                )
+                speak(f"{private_title}: {private_body}")
+            return
+        if is_current_conv:
+            play_foreground_message_sound(self, SCOPE_ACTIVE, remote_jid)
+            if speech.get("speak_active_conv_messages", True):
+                speak(format_foreground_message(msg, self, self.i18n, body) if show_body
+                      else self.i18n.t("fg_new_msg").format(
+                          name=format_notification_title(msg, self, self.i18n)))
+            return
+        play_foreground_message_sound(self, SCOPE_OTHER, remote_jid)
+        if speech.get("speak_other_conv_messages", True):
+            title = format_notification_title(msg, self, self.i18n)
+            said = self.i18n.t("fg_new_msg").format(name=title)
+            speak(f"{said}: {body}" if show_body else said)
+
+    def _learn_sender_name(self, msg: dict, live: bool = False) -> bool:
         """Remember the pushName a message carries for its sender JID.
 
         In a group, ``key.participant`` is very often a bare ``@lid`` that maps
@@ -1466,6 +1556,10 @@ class MessageEventsMixin:
         that name available to every later lookup (chat-list previews,
         notifications, the message list), including for messages of types that
         arrive with no pushName of their own.
+
+        A name is filed for every address of the person at once, and never over
+        a newer one (core/profile_names.py): only a *live* message may replace a
+        name already known, a replayed history message only fills a gap.
 
         Returns True when something new was learned, so callers can persist.
         """
@@ -1484,23 +1578,40 @@ class MessageEventsMixin:
             return False
 
         ppm = self._presence_pushname_map
-        changed = False
         targets = [sender_jid]
-        # Index both JID forms when the bridge is known, so a lookup by either
+        # Index every JID form when the bridge is known, so a lookup by any
         # one finds the name.
         if sender_jid.endswith("@lid"):
             phone = getattr(self, "_lid_to_phone", {}).get(sender_jid, "")
             if phone:
-                targets.append(phone)
+                targets += [phone, phone.rsplit("@", 1)[0] + "@c.us"]
         else:
             lid = getattr(self, "_phone_to_lid", {}).get(sender_jid, "")
             if lid:
                 targets.append(lid)
-        for target in targets:
-            if ppm.get(target) != push:
-                ppm[target] = push
-                changed = True
+        stamps = getattr(self, "_pushname_stamps", None)
+        if stamps is None:
+            stamps = self._pushname_stamps = {}
+        now = time.time()
+        try:
+            ts = float(msg.get("messageTimestamp") or msg.get("t") or 0) or now
+        except (TypeError, ValueError):
+            ts = now
+        if ts > 1e11:           # milliseconds
+            ts /= 1000.0
+        ts = min(ts, now + 60)  # a wrong clock must not freeze the name
+        # A "live" message that sat queued while the app was closed is old news.
+        live = live and ts >= now - 600
+        changed = apply_profile_name(
+            self.contacts, ppm, stamps, targets, push, ts, authoritative=live,
+            chats=getattr(self, "chats", None))
         if changed:
+            # Rows already on screen keep the label they were drawn with, so
+            # the sender's older messages kept the previous name until the
+            # window was rebuilt (restart). Repaint those rows.
+            repaint = getattr(self, "_repaint_rows_for_name_change", None)
+            if repaint is not None:
+                repaint(targets)
             unresolvable = getattr(self, "_unresolvable_names", None)
             for target in targets:
                 if not unresolvable or target not in unresolvable:
@@ -1512,6 +1623,17 @@ class MessageEventsMixin:
                     logging.warning("[_learn_sender_name] Failed to clear unresolvable name %s: %s",
                                     target, exc)
         return changed
+
+    def _repaint_rows_for_name_change(self, jids) -> None:
+        """Ask for the open conversation's rows of *jids* to be redrawn with the
+        name now known for them (debounced, scoped to those JIDs)."""
+        refresh = getattr(self, "_schedule_refresh_active_messages", None)
+        if refresh is None:
+            return
+        try:
+            wx.CallAfter(refresh, {j for j in jids if j})
+        except Exception:
+            logging.debug("[_repaint_rows_for_name_change] could not schedule", exc_info=True)
 
     def _needs_sender_resolution(self, jid: str) -> bool:
         """True when `jid` is an @lid we still have no display name for.
@@ -1588,16 +1710,12 @@ class MessageEventsMixin:
         if remote_jid.endswith("@broadcast") or remote_jid.endswith("@newsletter"):
             return
 
-        # Normalize Alt JID mapping if present
-        self._extract_lid_mapping(msg)
+        self._extract_lid_mapping(msg, from_history=True)
 
         # Same as on_new_message(): never a row, and never a reason to create
         # a chat (core/message_edit.py).
         if self._drop_protocol_edit(remote_jid, msg):
             return
-        alt_jid = self._normalize_jid(key.get("remoteJidAlt", ""))
-        if alt_jid:
-            self._extract_lid_mapping(msg)
 
         # A raw history event may use the LID of an already-open phone chat.
         # Reuse the live merge, including its pending-insert protection, but
@@ -1625,9 +1743,13 @@ class MessageEventsMixin:
                 "archive": False,
                 "type": "group" if remote_jid.endswith("@g.us") else "chat",
             }
-            if remote_jid.endswith("@g.us"):
-                chat["name"] = self._fill_group_name(remote_jid)
             self.chats[remote_jid] = chat
+            if remote_jid.endswith("@g.us"):
+                chat["name"] = getattr(self, "_group_name_cache", {}).get(remote_jid, "")
+                if not chat["name"]:
+                    # History events run on wx too. Register the chat before
+                    # starting the worker so even a fast lookup can update it.
+                    self._resolve_group_name_async(remote_jid)
 
         self._apply_group_subject_change(remote_jid, chat, msg)
 
@@ -1848,7 +1970,7 @@ class MessageEventsMixin:
         ConversationsPanel can rebuild the in-conversation reaction display
         on reopen), so replaying it here needs no extra DB round-trip.
         """
-        for jid, chat in self.chats.items():
+        for jid, chat in list(self.chats.items()):
             if not isinstance(chat, dict):
                 continue
             records = (
@@ -1893,6 +2015,9 @@ class MessageEventsMixin:
             target_key = reaction.get("key") or {}
             if not target_key.get("fromMe"):
                 return  # reaction to someone else's message — ignore
+            from core.notification_manager import reaction_notifications_enabled
+            if not reaction_notifications_enabled(self.settings):
+                return  # Settings > Notifications, issue #922
 
             ts = msg.get("messageTimestamp")
             if ts:

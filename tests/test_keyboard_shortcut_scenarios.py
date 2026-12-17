@@ -184,7 +184,7 @@ def settings_stub(overrides=None, global_vk=0):
         def __init__(self):
             self.main_window = window()
             self._shortcut_overrides = dict(overrides or {})
-            self._call_hotkeys = dict(CALL_HOTKEY_DEFAULTS)
+            self._system_hotkeys = dict(CALL_HOTKEY_DEFAULTS)
             self._hotkey_field = SimpleNamespace(_vk=global_vk, _mod=2,
                                                  SetValue=lambda _: None)
             self._lang_combo = SimpleNamespace(GetSelection=lambda: 0)
@@ -192,6 +192,7 @@ def settings_stub(overrides=None, global_vk=0):
             self._shortcuts_page = object()
             self._shortcut_list = object()
             self._notebook = SimpleNamespace(FindPage=lambda _: 1, SetSelection=lambda _: None)
+        def _focus_conflicting_shortcut(self, shortcut): pass
         def _show_page(self, page, control=None): pass
         def _shortcut_edit_finished(self): pass
     return Stub()
@@ -205,6 +206,165 @@ def test_cancelled_staged_edit_does_not_mutate_saved_preferences(monkeypatch):
     assert dialog.main_window.settings[SECTION] == {'main.ID_ALT_1': [2, ord('J')]}
     dialog._shortcut_overrides.clear()
     assert dialog.main_window.settings[SECTION] == {'main.ID_ALT_1': [2, ord('J')]}
+
+
+def _sharing(shared=None, own=None, scope=None, default_shared=True):
+    return {'shared': dict(shared or {}), 'own': dict(own or {}),
+            'scope': dict(scope or {}), 'default_shared': default_shared}
+
+
+def _shared_stub(**state):
+    """The page on an account with the shared file: the install's keys and
+    the account's own (main_window/shortcut_sharing.py)."""
+    import copy
+    dialog = settings_stub()
+    dialog._sharing = _sharing(**state)
+    dialog._sharing_loaded = copy.deepcopy(dialog._sharing)
+    dialog._shortcut_overrides = dialog._effective_shortcuts()
+    dialog._refresh_shortcut_rows = lambda: None
+    dialog._mark_dirty = lambda: None
+    return dialog
+
+
+def test_ok_hands_the_change_to_the_window_once(monkeypatch):
+    monkeypatch.setattr('ui.dialogs.shortcuts_tab.refresh_shortcuts', lambda _: None)
+    dialog = _shared_stub()
+    chosen = []
+    dialog.main_window.choose_keyboard_shortcuts = lambda state, before: chosen.append((state, before))
+    dialog._stage_shortcut('main.account[1]', None)
+    dialog._apply_shortcut_values()
+    assert chosen == [(_sharing(shared={'main.account[1]': None}), {})]
+    dialog._apply_shortcut_values()  # Apply, then OK: the same values once
+    assert len(chosen) == 1
+
+
+def test_ok_tries_again_after_the_install_part_was_not_written(monkeypatch):
+    """choose_keyboard_shortcuts() returns False when the shared file was
+    locked or refused; marking the page as applied then would make the next
+    OK read "unchanged" and drop the change for good."""
+    monkeypatch.setattr('ui.dialogs.shortcuts_tab.refresh_shortcuts', lambda _: None)
+    dialog = _shared_stub()
+    answers = [False, True]
+    chosen = []
+
+    def choose(state, before):
+        chosen.append(state)
+        return answers.pop(0)
+    dialog.main_window.choose_keyboard_shortcuts = choose
+    dialog._stage_shortcut('main.account[1]', None)
+    dialog._apply_shortcut_values()
+    dialog._apply_shortcut_values()
+    dialog._apply_shortcut_values()
+    assert len(chosen) == 2
+
+
+def test_ok_on_an_untouched_shortcuts_page_writes_nothing(monkeypatch):
+    """Writing it would undo a change another account made since."""
+    monkeypatch.setattr('ui.dialogs.shortcuts_tab.refresh_shortcuts', lambda _: None)
+    dialog = _shared_stub(shared={'main.account[1]': None})
+    chosen = []
+    dialog.main_window.choose_keyboard_shortcuts = lambda *args: chosen.append(args)
+    dialog._apply_shortcut_values()
+    assert chosen == []
+
+
+class TestOneCommandForThisAccountOnly:
+    def test_its_key_goes_to_the_account_and_its_choice_is_kept(self):
+        dialog = _shared_stub(shared={'main.account[1]': [6, ord('3')]})
+        dialog._stage_shortcut('main.account[1]', [6, ord('7')], shared=False)
+        assert dialog._sharing['own'] == {'main.account[1]': [6, ord('7')]}
+        # The other accounts keep the install's key.
+        assert dialog._sharing['shared'] == {'main.account[1]': [6, ord('3')]}
+        assert dialog._sharing['scope'] == {'main.account[1]': False}
+        assert dialog._shortcut_overrides == {'main.account[1]': [6, ord('7')]}
+
+    def test_back_to_the_general_choice_it_follows_that_again(self):
+        dialog = _shared_stub(own={'main.account[1]': [6, ord('7')]},
+                              scope={'main.account[1]': False})
+        dialog._stage_shortcut('main.account[1]', [6, ord('8')], shared=True)
+        assert dialog._sharing['scope'] == {}
+        assert dialog._sharing['shared'] == {'main.account[1]': [6, ord('8')]}
+        # Kept, so moving it back to the account brings its key back.
+        assert dialog._sharing['own'] == {'main.account[1]': [6, ord('7')]}
+
+    def _change(self, monkeypatch, dialog, shortcut_id, binding, shared):
+        class _Capture:
+            def __init__(self, *args, **kwargs):
+                self.binding, self.vk, self.shared = binding, 0, shared
+
+            def ShowModal(self):
+                return wx.ID_OK
+
+            def Destroy(self):
+                pass
+        monkeypatch.setattr('ui.dialogs.shortcuts_tab.ShortcutCaptureDialog', _Capture)
+        dialog._shortcuts_dialog = object()
+        dialog._selected_shortcut = lambda: spec(shortcut_id)
+        dialog._shortcut_is_shared = lambda s: not shared
+        dialog._shortcut_edit_finished = lambda: None
+        dialog._accept_shortcut = lambda *a, **kw: True   # conflicts: their own tests
+        dialog._change_shortcut()
+
+    def test_ticking_only_every_account_stores_no_key(self, monkeypatch):
+        """The window opens on the shipped key; storing it would stop the
+        command from following a later change of the default."""
+        dialog = _shared_stub(default_shared=False)
+        shortcut = spec('main.account[1]')
+        default = default_binding(shortcut, dialog.main_window.i18n.t)
+        assert default is not None
+        self._change(monkeypatch, dialog, 'main.account[1]', tuple(default), shared=True)
+        assert dialog._sharing['scope'] == {'main.account[1]': True}
+        assert dialog._sharing['shared'] == {} and dialog._sharing['own'] == {}
+
+    def test_a_new_key_in_the_change_window_is_stored(self, monkeypatch):
+        dialog = _shared_stub(default_shared=False)
+        self._change(monkeypatch, dialog, 'main.account[1]', (6, ord('7')), shared=True)
+        assert dialog._sharing['shared'] == {'main.account[1]': [6, ord('7')]}
+
+    def test_the_change_window_starts_from_the_general_check_box(self):
+        dialog = _shared_stub(default_shared=False, scope={'main.account[2]': True})
+        assert dialog._shortcut_is_shared(spec('main.account[1]')) is False
+        assert dialog._shortcut_is_shared(spec('main.account[2]')) is True
+
+    def test_only_a_command_set_apart_says_so_on_its_row(self):
+        dialog = _shared_stub(scope={'main.account[2]': False})
+        dialog._shortcut_binding = lambda s: None
+        assert ', shortcut_row_this_account' in dialog._shortcut_row_text(spec('main.account[2]'))
+        assert 'shortcut_row' not in dialog._shortcut_row_text(spec('main.account[1]'))
+
+    def test_a_key_outside_the_overrides_has_no_choice(self):
+        from ui.dialogs.shortcuts_tab import GLOBAL
+        assert _shared_stub()._shortcut_is_shared(GLOBAL) is None
+        assert settings_stub()._shortcut_is_shared(spec('main.account[1]')) is None
+
+
+class TestTheGeneralCheckBox:
+    def test_unticked_the_account_starts_from_the_install_keys(self):
+        dialog = _shared_stub(shared={'main.account[1]': [6, ord('3')]})
+        dialog._shortcuts_shared_box = SimpleNamespace(GetValue=lambda: False)
+        dialog._on_shortcuts_shared_box()
+        assert dialog._sharing['default_shared'] is False
+        assert dialog._sharing['own'] == {'main.account[1]': [6, ord('3')]}
+        assert dialog._shortcut_overrides == {'main.account[1]': [6, ord('3')]}
+
+    def test_ticked_again_the_install_keys_come_back_and_the_own_are_kept(self):
+        dialog = _shared_stub(shared={'main.account[1]': [6, ord('3')]},
+                              own={'main.account[1]': [6, ord('7')]}, default_shared=False)
+        dialog._shortcuts_shared_box = SimpleNamespace(GetValue=lambda: True)
+        dialog._on_shortcuts_shared_box()
+        assert dialog._shortcut_overrides == {'main.account[1]': [6, ord('3')]}
+        assert dialog._sharing['own'] == {'main.account[1]': [6, ord('7')]}
+
+    def test_reset_all_resets_each_command_in_its_own_home(self):
+        dialog = _shared_stub(shared={'main.account[1]': [6, ord('3')], 'main.ID_ALT_1': None},
+                              own={'main.account[1]': [6, ord('7')]},
+                              scope={'main.account[1]': False})
+        dialog._hotkey_field = SimpleNamespace(_vk=0, _mod=0, SetValue=lambda _: None)
+        dialog._reset_all_shortcuts()
+        assert dialog._shortcut_overrides == {}
+        assert dialog._sharing['own'] == {}
+        # Another account's key for a command this one keeps apart survives.
+        assert dialog._sharing['shared'] == {'main.account[1]': [6, ord('3')]}
 
 
 def test_disabled_shortcut_and_unset_global_are_not_a_conflict():
@@ -420,8 +580,8 @@ def test_a_call_key_off_only_for_the_show_key_clash_is_not_saved_as_removed(monk
     dialog = settings_stub()
     dialog.main_window.settings['general'] = {
         'global_hotkey': {'vk': CALL_ANSWER_HOTKEY[0], 'mod': CALL_ANSWER_HOTKEY[1]}}
-    dialog._call_hotkeys = {'call_answer_hotkey': None, 'call_end_hotkey': CALL_END_HOTKEY}
-    dialog._call_hotkeys_loaded = dict(dialog._call_hotkeys)
+    dialog._system_hotkeys = {'call_answer_hotkey': None, 'call_end_hotkey': CALL_END_HOTKEY}
+    dialog._system_hotkeys_loaded = dict(dialog._system_hotkeys)
     dialog._apply_shortcut_values()
     general = dialog.main_window.settings['general']
     assert 'call_answer_hotkey' not in general
@@ -430,10 +590,10 @@ def test_a_call_key_off_only_for_the_show_key_clash_is_not_saved_as_removed(monk
 
 def test_resetting_a_call_key_brings_back_the_shipped_key():
     dialog = settings_stub()
-    dialog._call_hotkeys['call_end_hotkey'] = (ord('Q'), 3)
+    dialog._system_hotkeys['call_end_hotkey'] = (ord('Q'), 3)
     dialog._shortcut_list = _tree_on(CALL_END)
     dialog._reset_shortcut()
-    assert dialog._call_hotkeys['call_end_hotkey'] == CALL_END_HOTKEY
+    assert dialog._system_hotkeys['call_end_hotkey'] == CALL_END_HOTKEY
 
 
 def test_the_two_call_keys_cannot_share_a_key(monkeypatch):

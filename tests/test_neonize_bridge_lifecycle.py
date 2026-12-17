@@ -28,6 +28,8 @@ def _window(custom_api=True, background_mode=False, **overrides):
     window._use_neonize_bridge_secret = lambda: window.__dict__.setdefault("secret_used", True)
     window.output = lambda text, interrupt=False: window.__dict__.setdefault("spoken", []).append(text)
     window._stop_neonize_bridge = lambda force=False: None
+    window._warn_bridge_port_problem = lambda bridge: NeonizeBridgeMixin._warn_bridge_port_problem(
+        window, bridge)
     window._register_node_lease = lambda: window.__dict__.setdefault("leases", []).append(1)
     window._finish_pending_deletions_on_bridge = lambda: window.__dict__.setdefault(
         "pending_deletions_retried", True)
@@ -59,6 +61,8 @@ def boxes(monkeypatch):
     monkeypatch.setattr(bridge_process, "NeonizeBridge", _FakeBridge)
     shown = []
     monkeypatch.setattr(mixin_module.wx, "MessageBox", lambda *a, **k: shown.append(a))
+    # the box waits for the main loop in the app; here it is run at once
+    monkeypatch.setattr(mixin_module.wx, "CallAfter", lambda f, *a, **k: f(*a, **k))
     return shown
 
 
@@ -104,6 +108,7 @@ def test_a_bridge_that_does_not_come_up_is_reported_once_and_keeps_the_default_k
     (message, title, _style), = boxes
     assert message == "neonize_bridge_unavailable_message"
     assert title == "neonize_bridge_unavailable_title"
+    assert window.spoken[-1] == "neonize_bridge_unavailable_message"
 
 
 def test_background_mode_does_not_open_a_message_box(boxes, monkeypatch):
@@ -172,7 +177,7 @@ def _choice_dialog(selected, shown, loaded, monkeypatch, bridge_installed):
         _engine_choice=SimpleNamespace(
             GetSelection=lambda: engines.index_of(selected),
             SetSelection=lambda index: picked.append(engines.engine_at(index))),
-        _loaded_engine=loaded, _engine_shown=shown, main_window=SimpleNamespace(i18n=_I18n()),
+        _loaded_engine=loaded, _engine_shown=shown, main_window=SimpleNamespace(i18n=_I18n(), settings={}),
         _custom_api_check=SimpleNamespace(SetValue=lambda v: picked.append(("api", v))),
         _server_field=SimpleNamespace(SetValue=lambda v: None),
         _ws_server_field=SimpleNamespace(SetValue=lambda v: None),

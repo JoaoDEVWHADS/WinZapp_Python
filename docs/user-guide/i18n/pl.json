@@ -50,6 +50,7 @@
   "autocomplete": "Sugestie wzmianek",
   "media": "Przeglądarka multimediów i odtwarzanie",
   "emoji": "Wybór emoji",
+  "reorder": "Zmiana kolejności elementów na listach",
   "ai_result": "Okno wyniku (AI i transkrypcja)",
   "status": "Statusy",
   "status_list": "Lista statusów",
@@ -59,6 +60,7 @@
   "incoming": "Połączenie przychodzące",
   "channels": "Okno Kanały",
   "channel_people": "Administratorzy i obserwujący kanału",
-  "call_participants": "Uczestnicy połączenia"
+  "call_participants": "Uczestnicy połączenia",
+  "starred": "Wiadomości oznaczone gwiazdką"
  }
 }

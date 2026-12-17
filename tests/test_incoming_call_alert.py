@@ -108,6 +108,7 @@ class _MainStub:
     _stop_active_voice_call_if_matches = MainWindow._stop_active_voice_call_if_matches
     on_call_remote_audio = MainWindow.on_call_remote_audio
     on_voice_call_state_event = MainWindow.on_voice_call_state_event
+    _end_ringing_calls_from_state_event = MainWindow._end_ringing_calls_from_state_event
     _stop_incoming_call_audio_monitor = MainWindow._stop_incoming_call_audio_monitor
     _has_answerable_incoming_call = MainWindow._has_answerable_incoming_call
     # The real bridged comparison, not string equality: the whole point of
@@ -215,6 +216,19 @@ def test_offer_announces_and_starts_loop_only_once():
     }
     assert stub.popups == [("call-1", "Fulano está te ligando.")]
     assert stub.ring_monitor_starts == ["call-1"]
+
+
+def test_new_offer_during_a_call_does_not_ring_or_open_the_speakers():
+    stub = _MainStub()
+    stub._active_voice_call = {"call_id": "current", "phase": "CALLING"}
+
+    stub.on_incoming_call_event(_offer("second"))
+
+    assert stub.announcements == []
+    assert stub.popups == []
+    assert stub.ring_monitor_starts == []
+    assert stub._active_incoming_calls == {}
+    assert stub.call_incoming_sound.play_calls == 0
 
 
 def test_disabled_call_alerts_ignore_new_offer():
@@ -947,3 +961,29 @@ def test_an_ended_outgoing_call_has_its_call_record_looked_up():
     })
 
     assert stub.watched_call_logs == [("WA-CALL", "5511999999999@s.whatsapp.net", True)]
+
+
+def test_terminal_callstate_ends_a_ringing_call_declined_on_the_phone():
+    """Issue 1145: the page's activeCall poll reports the end as a `callstate`
+    only, and with no active voice call it used to be dropped."""
+    for state in ("HANDLED_REMOTELY", "REJECTED", "ENDED"):
+        stub = _MainStub()
+        stub.on_incoming_call_event(_offer())
+        stub.on_voice_call_state_event(
+            {"event": "state", "state": state, "id": "call-1",
+             "peerJid": "5511999999999@s.whatsapp.net"})
+        assert stub._active_incoming_calls == {}, state
+        assert stub.call_incoming_sound.stop_calls == 1, state
+        assert ("Ligação encerrada.", True) in stub.announcements, state
+
+
+def test_terminal_callstate_of_another_call_leaves_the_ring_alone():
+    stub = _MainStub()
+    stub.on_incoming_call_event(_offer("call-1"))
+    stub.announcements.clear()
+
+    stub.on_voice_call_state_event({"event": "ended", "state": "ENDED", "id": "call-2"})
+
+    assert set(stub._active_incoming_calls) == {"call-1"}
+    assert stub.call_incoming_sound.stop_calls == 0
+    assert stub.announcements == []

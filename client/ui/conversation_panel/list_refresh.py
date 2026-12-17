@@ -5,6 +5,8 @@ the ConversationsPanel instance, so every attribute set in
 ConversationsPanel.__init__/init_UI is available here.
 """
 
+from core.reaction_rows import is_reaction_row, panel_reaction_rows_enabled
+from core.page_size import messages_page_size
 import logging
 import time
 import wx
@@ -15,6 +17,7 @@ from ui.conversation_panel.typing_row import (
     message_row_count,
     sync_typing_row,
 )
+from core.meta_ai import shows_edited_marker
 
 
 class ListRefreshMixin:
@@ -106,7 +109,7 @@ class ListRefreshMixin:
         self.messages_list.Freeze()
         try:
             for i, msg in rows:
-                line = self._render_message_line(msg)
+                line = self._render_message_line(msg, index=i)
                 try:
                     if self.messages_list.GetItemText(i) == line:
                         continue
@@ -383,6 +386,32 @@ class ListRefreshMixin:
 
         return False
 
+    def _is_read_on_arrival(self) -> bool:
+        """True when the user opted in and is looking at this conversation now.
+
+        Settings > User Interface "read_on_arrival_when_focused", off by
+        default: messages arriving in the open chat then pile up in the unread
+        separator, which helps follow what came in while reading older ones.
+        With it on, the window must be active for at least 5 seconds (the
+        same gate main_window/message_events.py uses to mark the active chat
+        read, which is what makes skipping the separator safe) and the
+        conversation on screen, not hidden behind another panel. The message
+        is then read as it lands: no unread separator.
+        """
+        from core.conversation_view import conversation_in_view
+        mw = self.main_window
+        ui = (getattr(mw, "settings", None) or {}).get("user_interface", {})
+        if not ui.get("read_on_arrival_when_focused", False):
+            return False
+        if not conversation_in_view(self):
+            return False
+        if getattr(mw, "is_user_away", lambda: False)():
+            return False
+        if not getattr(mw, "_allow_ui_focus_changes", lambda: False)():
+            return False
+        last_act = getattr(mw, "_last_activation_time", 0)
+        return time.time() - last_act >= 5.0
+
     def on_incoming_message(self, remote_jid: str, msg: dict):
         """
         Called (on the main thread) when a new message arrives via WebSocket.
@@ -399,8 +428,24 @@ class ListRefreshMixin:
         # for a chat the user is not currently looking at. See
         # apply_incoming_reaction().
         if msg.get("messageType") == "reactionMessage":
-            self.apply_incoming_reaction(remote_jid, msg)
-            return  # Don't add reaction as a separate row
+            record = self.apply_incoming_reaction(remote_jid, msg)
+            # Only with "show received reactions as separate rows" on does a
+            # reaction get a row of its own (core/reaction_rows.py); it is
+            # the persisted record that is appended, so the live row is the
+            # very dict a later rebuild finds.
+            if (not record or not panel_reaction_rows_enabled(self)
+                    or not self._matches_open_conversation(remote_jid)):
+                return
+            record_id = (record.get("key") or {}).get("id", "")
+            if any(not self._is_separator(m) and (m.get("key") or {}).get("id") == record_id
+                   for m in self._sorted_messages):
+                # The same sender changed or removed their reaction: the row
+                # already exists, so let the debounced rebuild repaint it.
+                self.main_window._schedule_refresh_messages()
+                return
+            if not is_reaction_row(record, True):
+                return
+            msg = record
 
         if self.conversation is None:
             return
@@ -474,7 +519,8 @@ class ListRefreshMixin:
             # user's own just-sent message, which is what made Alt+2 ("jump
             # to last message") land on a stale earlier separator/row
             # instead of the message the user actually just sent.
-            if not from_me and self._counts_toward_unread_separator(msg):
+            if (not from_me and self._counts_toward_unread_separator(msg)
+                    and not self._is_read_on_arrival()):
                 self._update_unread_separator_for_incoming(msg)
 
             # Append the real message (focus must NOT move)
@@ -485,7 +531,8 @@ class ListRefreshMixin:
             if pagination_in_step:
                 all_sorted.append(msg)
             self._sorted_messages.append(msg)
-            append_message_row(self, self._render_message_line(msg))
+            append_message_row(self, self._render_message_line(
+                msg, index=len(self._sorted_messages) - 1))
             # What the sender was typing is here now: take them off the
             # typing row (which stays below, for anyone else still typing).
             if not from_me:
@@ -570,7 +617,7 @@ class ListRefreshMixin:
                 m.get("status", ""),
                 bool(m.get("starred")),
                 bool(m.get("pinInChat")),
-                bool(m.get("_edited")),
+                shows_edited_marker(m),
                 bool(m.get("_local_pending")),
                 self._extract_timestamp(m) or 0,
                 self._get_message_content(m) or "",
@@ -1045,7 +1092,8 @@ class ListRefreshMixin:
                     if in_step:
                         self._all_sorted_messages.append(m)
                     self._sorted_messages.append(m)
-                    append_message_row(self, self._render_message_line(m))
+                    append_message_row(self, self._render_message_line(
+                        m, index=len(self._sorted_messages) - 1))
                     # Same as the live path: a message that came in through
                     # sync takes its sender off the typing row too (own
                     # messages are ignored inside).
@@ -1127,7 +1175,7 @@ class ListRefreshMixin:
         self._messages_signature_cache = sig
         self.populate_messages(preserve_focus=True)
 
-    def populate_messages(self, preserve_focus: bool = False):
+    def populate_messages(self, preserve_focus: bool = False, *, switching_chat=False):
         """Rebuild the messages list from self.conversation.
 
         preserve_focus=True keeps whatever message is currently focused
@@ -1215,9 +1263,8 @@ class ListRefreshMixin:
             self._refresh_expanded_window_before_rebuild()
         except Exception:
             logging.exception("[populate_messages] failed to record the window before rebuilding")
-        # What the control shows now. The rows are written below by
-        # _sync_message_rows(), which only touches the ones that differ — the
-        # list is never cleared (see message_rows.py for why).
+        # Only a switch to another chat can discard the current native rows.
+        # Refreshes preserve their identity for screen readers (message_rows.py).
         _old_rows = list(self._sorted_messages)
         self.messages_list.Freeze()
         try:
@@ -1247,9 +1294,7 @@ class ListRefreshMixin:
 
             # ── Pagination: show only last N messages ────────────────────────────
             self._all_sorted_messages = displayable
-            limit = int(
-                self.main_window.settings.get("user_interface", {}).get("messages_page_size", 200)
-            )
+            limit = messages_page_size(self.main_window.settings)
             self._messages_offset, self._unread_sep_idx = (
                 self._history_window_for_rebuild(displayable, limit)
             )
@@ -1266,7 +1311,7 @@ class ListRefreshMixin:
 
             self._sorted_messages = paginated
 
-            self._sync_message_rows(_old_rows, paginated)
+            self._sync_message_rows(_old_rows, paginated, switching_chat=switching_chat)
 
             # Restore scroll position if preserve_focus is True and we tracked a top visible message
             scrolled = False

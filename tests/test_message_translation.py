@@ -241,10 +241,10 @@ def test_translation_reuses_existing_keys_and_keeps_custom_keys_out_of_shared_st
 
 
 def test_every_engine_but_grok_and_custom_endpoints_has_a_ready_default_model():
-    from core.ai_media.config import PROVIDERS
+    from core.ai_media.config import KEYED_PROVIDERS
     from core.message_translation import default_model, settings_from
 
-    for provider in PROVIDERS:
+    for provider in KEYED_PROVIDERS:
         config = settings_from({"provider": provider, "language": "Arabic"})
         assert config.model == default_model(provider) != ""
         assert translation_model_ready(config), provider
@@ -389,3 +389,42 @@ def test_backlog_messages_are_the_latest_received_texts_whatever_their_age():
     assert len(found) == BACKLOG_LIMIT
     assert found[-1]["key"]["id"] == "m14" and found[0]["key"]["id"] == "m4"
     assert all(not message["key"].get("fromMe") for message in found)
+
+
+@pytest.mark.parametrize(("provider", "calls"), [("ollama", 2), ("lm_studio", 2), ("custom_openai", 1)])
+def test_a_local_model_that_answers_nothing_usable_is_asked_once_more(monkeypatch, provider, calls):
+    from core import message_translation
+    seen = []
+
+    def post(request, parse, token):
+        seen.append(1)
+        raise DescriptionError("response")
+
+    class Token:
+        def check(self):
+            pass
+
+    monkeypatch.setattr(message_translation, "post_answer", post)
+    config = TranslationSettings(provider, "demo", "Arabic", "http://localhost:11434/v1")
+    with pytest.raises(DescriptionError, match="ai_error_response"):
+        message_translation.translate(config, "", "Hello", Token())
+    assert len(seen) == calls
+
+
+def test_a_local_translation_that_works_on_the_second_try_is_returned(monkeypatch):
+    from core import message_translation
+    answers = [DescriptionError("response"), "Olá"]
+
+    def post(request, parse, token):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    class Token:
+        def check(self):
+            pass
+
+    monkeypatch.setattr(message_translation, "post_answer", post)
+    config = TranslationSettings("ollama", "demo", "Portuguese", "http://localhost:11434/v1")
+    assert message_translation.translate(config, "", "Hello", Token()) == "Olá"

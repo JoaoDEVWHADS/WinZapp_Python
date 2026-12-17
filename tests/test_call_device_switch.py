@@ -307,3 +307,69 @@ def test_a_switch_without_a_share_resumes_nothing():
     window._restart_active_voice_call_audio()
 
     assert resumed == []
+
+
+def test_a_change_of_the_windows_default_lists_the_devices_again_between_close_and_reopen(monkeypatch):
+    """PortAudio reads the device list and the defaults only when it starts:
+    the headset that became Windows' default is reached only after a refresh,
+    and the refresh closes every PortAudio stream, so it must come after the
+    old session closed and before the new one opens."""
+    import core.call_audio
+    import core.default_audio_endpoints as endpoints
+
+    window = _CallWindow()
+    old_audio = window._call_audio_session
+    order = []
+    monkeypatch.setattr(endpoints, "refresh_portaudio_devices",
+                        lambda sd: order.append(("refresh", old_audio.stopped)))
+    monkeypatch.setattr(core.call_audio, "sd", object())
+    original_start = window._start_voice_call_audio
+
+    def _start(*args, **kwargs):
+        order.append(("start", old_audio.stopped))
+        return original_start(*args, **kwargs)
+    window._start_voice_call_audio = _start
+
+    assert window._restart_active_voice_call_audio(refresh_device_list=True) is True
+
+    assert order == [("refresh", 1), ("start", 1)]
+    assert window._call_audio_session.started == 1
+
+
+def test_a_device_chosen_in_the_settings_does_not_refresh_portaudio(monkeypatch):
+    import core.default_audio_endpoints as endpoints
+
+    calls = []
+    monkeypatch.setattr(endpoints, "refresh_portaudio_devices", lambda sd: calls.append(sd))
+    window = _CallWindow()
+
+    window._restart_active_voice_call_audio()
+
+    assert calls == []
+
+
+def test_a_switch_already_running_is_reported_as_not_started():
+    window = _CallWindow()
+    window._call_audio_restart_pending = True
+
+    assert window._restart_active_voice_call_audio(refresh_device_list=True) is False
+
+
+def test_the_call_settings_show_the_device_the_call_is_on_and_save_only_a_moved_box():
+    """A quick switch's override kept winning when the user re-picked the saved
+    device in the call settings (the boxes showed the saved one, so it was "no
+    change"): the call kept the old microphone."""
+    import inspect
+    source = inspect.getsource(MainWindow.open_call_audio_settings)
+    assert 'input_names, self.call_audio_device("input")' in source
+    assert 'output_names, self.call_audio_device("output")' in source
+    assert 'if input_combo.GetSelection() != shown_devices["input"]:' in source
+    assert 'if output_combo.GetSelection() != shown_devices["output"]:' in source
+
+
+def test_the_call_settings_read_the_device_list_again_when_the_call_reopens():
+    """"Default" is PortAudio's default of the moment it listed the devices; a
+    microphone made default in Windows afterwards was never reached."""
+    import inspect
+    source = inspect.getsource(MainWindow.open_call_audio_settings)
+    assert "self._restart_active_voice_call_audio(refresh_device_list=True)" in source

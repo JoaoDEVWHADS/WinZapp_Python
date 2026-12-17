@@ -21,6 +21,7 @@ def _msg(mid="M1"):
     ("media_retry_no_answer", "media_download_phone_no_answer"),
     ("media_retry_unreadable", "media_download_retried_unreadable"),
     ("media_gone_from_phone", "media_download_gone_from_phone"),
+    ("media_details_missing", "media_download_details_missing"),
 ])
 def test_each_reason_has_its_sentence_once(code, key):
     media_failure.note("M1", json.dumps({"status": "error", "code": code}))
@@ -46,7 +47,7 @@ def test_a_later_answer_replaces_the_reason_and_old_ones_are_dropped():
     assert media_failure.failure_key(_msg("X0")) == "media_download_failed"
 
 
-@pytest.mark.parametrize("code", ["en-US", "pt-BR", "pt-PT", "es-ES", "pl", "tr-TR", "ro", "ar", "it"])
+@pytest.mark.parametrize("code", ["en-US", "pt-BR", "pt-PT", "es-ES", "pl", "tr-TR", "ro", "ar", "it", "cs"])
 def test_every_sentence_exists_in_every_locale(code):
     from tests.test_i18n_keys_exist import _locale
     strings = _locale(code)

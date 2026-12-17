@@ -49,6 +49,7 @@
   "autocomplete": "Sugestões de menção",
   "media": "Visualizador de mídia e reprodução",
   "emoji": "Seletor de emojis",
+  "reorder": "Listas reordenáveis",
   "ai_result": "Janela de resultado (IA e transcrição)",
   "status": "Status",
   "status_list": "Lista de status",
@@ -58,6 +59,7 @@
   "incoming": "Ligação recebida",
   "channels": "Janela Canais",
   "channel_people": "Administradores e seguidores do canal",
-  "call_participants": "Participantes da chamada"
+  "call_participants": "Participantes da chamada",
+  "starred": "Mensagens favoritas"
  }
 }

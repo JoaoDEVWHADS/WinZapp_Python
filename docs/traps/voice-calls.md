@@ -369,7 +369,11 @@ Two limits worth knowing: that prompt can be declined, and it never appears in
 `--background` mode, so an install started with Windows keeps its old build
 until someone opens WinZapp in the foreground. When a tester reports calls not
 working, the `Pinning WhatsApp Web to ...` line at the top of `wppconnect.log`
-is the first thing to compare against a working install.
+is the first thing to compare against a working install. If the log also says
+`/ left to WhatsApp`, the pinned document was not the full app and the page
+runs Meta's live build instead (`docs/traps/whatsapp-web-version-pin.md`,
+"Never serve the login document at `/`"): compare the `WhatsApp WEB version`
+line then.
 
 **A catalogue that is old by a few weeks fails the same way, and the cause is
 skew between the pinned page and Meta's live workers (measured 2026-10-01,
@@ -444,6 +448,18 @@ dialog text, which can hold a contact or business name. The watcher stops after
 60 s. If a new notice still stalls an offer, look at its DOM over CDP: the link
 test is a guess at how WhatsApp marks "informational", not a guarantee.
 
+**The guess failed once: calling *from* a WhatsApp Business account**
+(2026-11-19, #831, build 2.3000.1055357543). The page opens "About this call —
+Your business uses a secure service from Meta to manage this call." with
+*Learn more* and *Continue*, but here *Learn more* is a plain `<button>`: no
+`a[href]`, no `role="link"`. The watcher skipped it, so every outgoing call
+from that account aborted at 75 s, on every attempt (the dialog was never
+answered, so it never stopped being "the first time"). It is now answered by
+its `data-testid="coex-calling-first-time-modal"`, the one exception to the
+link rule. A second attempt cancelled by the user after a failed one ends in
+`WhatsApp did not create an outgoing call model` (HTTP 500), which is a
+consequence, not a separate cause.
+
 **A call event names the peer in whichever address form its source happened to
 hold, and the two sources disagree.** The offer arrives through
 `call.incoming_call` carrying whatever WhatsApp signalled with; the page's own
@@ -498,7 +514,7 @@ only F5 repairs that (see the sync-completion trap above — this is the same
 trap from the other side). The gate therefore lives in the 60-second poll, the
 backfill loop, the deep-history walk and the media sweep, all four of which
 simply skip a cycle or do fewer chats in this one, and it is
-`_voice_call_in_progress()` — **bounded**, because `_active_voice_call` is
+`_background_work_paused()` — **bounded**, because `_active_voice_call` is
 cleared only by a terminal `callstate` event or by hanging up in WinZapp, and a
 call torn down on the phone producing neither would otherwise pause every
 background pass for the rest of the session. A paused sync is invisible: the
@@ -522,7 +538,7 @@ USER-object exhaustion).
 again minutes later) hammered the machine straight through the take. A
 microphone that arrives later than the 500 ms playout delay is clipped as
 late, so the voice is simply absent; no error is raised and the recorder ends
-"cleanly". `_voice_call_in_progress()` therefore also returns True while any
+"cleanly". `_background_work_paused()` therefore also returns True while any
 conversation panel (live, archived, locked) holds `_is_recording`,
 `_recording_starting` or `_recording_system_audio`, under the same 2 h bound
 as a call — a panel that forgets to clear its flag fails the same visible way,

@@ -206,6 +206,11 @@ class AutoTranscriptionMixin:
             current = cancel_bulk()
             if current is not None:
                 running.append(current)
+        cancel_dictation = getattr(panel, "_cancel_dictation_now", None)
+        if callable(cancel_dictation):
+            current = cancel_dictation()
+            if current is not None:
+                running.append(current)
         cancel_summary = getattr(panel, "_cancel_summary_voice_now", None)
         if callable(cancel_summary):
             current = cancel_summary()
@@ -315,13 +320,14 @@ class AutoTranscriptionMixin:
             self._transcription_copies(remote_jid, msg_id), msg_id)
         if current is None:
             return
-        previous = current.get(stored_transcription.TRANSCRIPTION_KEY)
-        if previous is not None:
+        if stored_transcription.has_decision(current, False):
             # The user got there first (a manual run, or a deletion): their
-            # decision stands.
+            # decision stands. A description already kept (an AI one of the
+            # picture) is not about the sound.
             return
-        value = stored_transcription.with_result(None, stored_transcription.record_from_result(
-            result, stored_transcription.next_decision_time(time.time()), inline=True))
+        previous = current.get(stored_transcription.TRANSCRIPTION_KEY)
+        value = stored_transcription.with_result(previous, stored_transcription.record_from_result(
+            result, stored_transcription.next_decision_time(time.time(), previous), inline=True))
         try:
             answer = self.store_message_transcription(remote_jid, msg_id, value)
         except Exception as exc:
@@ -344,3 +350,10 @@ class AutoTranscriptionMixin:
                 except Exception as exc:
                     logging.warning("[transcription] repainting an automatic transcription "
                                     "failed: %s", type(exc).__name__)
+        maybe_voice = getattr(panel, "_maybe_auto_translate_voice", None)
+        if callable(maybe_voice):
+            try:
+                maybe_voice(remote_jid, current, result)
+            except Exception as exc:
+                logging.warning("[transcription] queueing automatic voice translation failed: %s",
+                                type(exc).__name__)

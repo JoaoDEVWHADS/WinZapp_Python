@@ -44,6 +44,7 @@ from call_audio_delivery import AudioDelivery, counters
 from call_video import VIDEO_ACCEPT, VIDEO_REQUEST
 from call_media_ingress import MediaIngress
 from call_media_ownership import CallIngressMixin
+from call_audio_native import CallNativeAudioMixin
 
 log = logging.getLogger("bridge")
 
@@ -67,13 +68,13 @@ PLACED_GROUP_KEEP = 6 * 3600
 class FrameAssembler:
     """Regroups 48 kHz capture into 60 ms frames at the selected PCM rate."""
 
-    def __init__(self, sample_rate=CALL_RATE):
+    def __init__(self, sample_rate=CALL_RATE, *, native_resample=None):
         if sample_rate not in (16000, 48000):
             raise ValueError("unsupported call PCM rate")
         self.sample_rate = sample_rate
         self.frame_bytes = sample_rate * 60 // 1000 * 2
         self._pending = b""
-        self._resampler = PCM48To16()
+        self._resampler = PCM48To16(native_resample)
 
     def push(self, pcm48: bytes) -> list:
         pcm16 = self._resampler.push(pcm48) if self.sample_rate == CALL_RATE else pcm48
@@ -93,6 +94,8 @@ def end_state(reason) -> tuple:
     """meowcaller's end reason -> (event, state) of `callstate`."""
     text = str(reason or "").lower()
     if text.startswith("server:") or text == "offer_failed":
+        return "ended", "FAILED"
+    if text == "relay_no_media":        # every relay of the call tried: no media came
         return "ended", "FAILED"
     if "timeout" in text:
         return "timeout", "NOT_ANSWERED"
@@ -136,17 +139,38 @@ def state_event(call, *, state, event="state", now=None) -> dict:
     return {"id": call["id"], "peerJid": call["peer"], "state": state, "event": event,
             "mediaEpoch": epoch,
             "outgoing": call["outgoing"], "isVideo": bool(call.get("video")),
-            "isGroup": bool(group), "groupJid": group,
+            # a call-link call is a group call with no group and no peer
+            "isGroup": bool(group) or bool(call.get("link")), "groupJid": group,
+            "isCallLink": bool(call.get("link")),
             "observedAt": int(now if now is not None else time.time())}
 
 
-def finished_info(call, state, now) -> dict:
+def finished_info(call, state, now, participants=()) -> dict:
     """What the session needs to write the record of a call that ended: who and
     which way it went, the state it ended in, and when it became active (the
-    answer), so its duration is known."""
+    answer), so its duration is known, and when a call placed here was placed
+    (the start the phone's call history shows). `participants` are the people
+    its group roster ever listed (CallMedia.participants_of): a one-to-one call
+    that became a group call is named after them, as on the phone."""
     return {"id": call["id"], "peer": call.get("peer", ""), "outgoing": bool(call.get("outgoing")),
             "video": bool(call.get("video")), "group": call.get("group") or "",
-            "state": state, "activeAt": call.get("active_at"), "endedAt": now}
+            "state": state, "activeAt": call.get("active_at"), "endedAt": now,
+            "placedAt": call.get("placed_at"), "participants": list(participants or ()),
+            "link": bool(call.get("link"))}
+
+
+def roster_people(participants, known=()) -> list:
+    """`known` plus every person on a roster ([{jid, pn, state}]) it did not
+    have yet, in the order they appeared: everyone who was on the call's list,
+    whatever their state, as WhatsApp's own record keeps them."""
+    out = list(known or ())
+    for p in participants or ():
+        if not isinstance(p, dict):
+            continue
+        jid = ongoing_calls.person_jid(p)
+        if jid and jid not in out:
+            out.append(jid)
+    return out
 
 
 def roster_connected(participants, mine) -> tuple:
@@ -196,7 +220,7 @@ def _serialized(method):
     return run
 
 
-class CallMedia(CallIngressMixin):
+class CallMedia(CallIngressMixin, CallNativeAudioMixin):
     """The calls of one session. `calls` is a neonize.calls.Calls (or a fake);
     `emit(event, data)` sends to the session's clients."""
 
@@ -229,6 +253,10 @@ class CallMedia(CallIngressMixin):
         self.own_users = lambda: set()
         # call id -> the connected people last reported (report_rosters)
         self._reported_rosters = {}
+        # call id -> everyone a group roster of the call ever listed: outlives
+        # the call, so its call_log names them (calls.record_end and
+        # record_finished) whatever order the end reaches the two layers
+        self._participants = {}
         # called with the facts of each call that ended (finished_info), for
         # the session to write its call_log: WhatsApp Web writes no record of
         # a call this engine placed or hung up itself
@@ -272,14 +300,16 @@ class CallMedia(CallIngressMixin):
         return True
 
     @_serialized
-    def remember_offer(self, data):
+    def remember_offer(self, data, creator=""):
         """calls.py hands over each incoming offer (whatsmeow's view of it: the
-        peer by number), so this call's later states carry the same peer."""
+        peer by number), so this call's later states carry the same peer.
+        `creator`: the creator's device JID (ongoing_calls.device_jid), which
+        the lobby query of a call that becomes a group call names."""
         with self._lock:
             self._calls.setdefault(data["id"], {
                 "id": data["id"], "peer": data.get("peerJid", ""), "outgoing": False,
                 "state": "INCOMING_RING", "video": bool(data.get("isVideo")),
-                "group": data.get("groupJid") or ""})
+                "group": data.get("groupJid") or "", "creator": creator or ""})
 
     def set_call_group(self, call_id, group):
         """A multiparty call that came without its group learned it (the lobby
@@ -387,7 +417,8 @@ class CallMedia(CallIngressMixin):
                 self._unowned_audio.report(force=True)
                 self.emit("callstate", {"session": self.name, "data": data})
                 try:
-                    self.on_finished(finished_info(call, state, time.time()))
+                    self.on_finished(finished_info(call, state, time.time(),
+                                                   self.participants_of(call_id)))
                 except Exception:
                     log.exception("call finished")
 
@@ -451,7 +482,9 @@ class CallMedia(CallIngressMixin):
                 continue
             if not roster.get("group"):
                 continue                    # a private call: no roster to follow
+            self._remember_promoted(call_id, _call)
             participants = roster.get("participants")
+            self._note_participants(call_id, participants)
             connected = roster_connected(participants, mine)
             seen = (connected, roster_states(participants))
             with self._lock:
@@ -460,6 +493,23 @@ class CallMedia(CallIngressMixin):
                 reported[call_id] = seen
             self.emit("call-participants", {"session": self.name, "callId": call_id,
                                             "connected": list(connected)})
+
+    def _remember_promoted(self, call_id, call):
+        """A one-to-one call someone added people to is a group call from then
+        on: like one that rang as a group call, it can be left and joined again,
+        so the Calls tab and its chat offer it (ongoing_calls.py). It is filed
+        where WhatsApp files it, under the chat it was placed in: the caller's
+        for a call that rang here, the person called for one placed here."""
+        registry = ongoing_calls.known(self)
+        if call.get("link") or registry.get(call_id) is not None:
+            return
+        creator = call.get("creator") or ""
+        if not creator and call.get("outgoing"):
+            own = getattr(self, "own_creator", None)
+            creator = own() if callable(own) else ""
+        group = call.get("group")
+        chat = group if isinstance(group, str) and group else msgmap.jid_wpp(call.get("peer") or "")
+        registry.remember(call_id, creator, chat, call.get("video"))
 
     def placed_group(self, call_id):
         """{"groupJid", "isVideo"} of a group call placed here, or None."""
@@ -725,7 +775,8 @@ class CallMedia(CallIngressMixin):
                 stats.report()
                 return
             if self._mic_owner is not call:
-                self._mic = FrameAssembler(pcm_format["sampleRate"])
+                self._mic = FrameAssembler(pcm_format["sampleRate"], native_resample=
+                                           getattr(self.calls, "resample_pcm48_to16", None))
                 self._mic_owner = call
             if call is not None:
                 for frame in self._mic.push(pcm):
@@ -756,6 +807,11 @@ class CallMedia(CallIngressMixin):
             if type(epoch) is not int or not 0 < epoch < 2**53 or epoch < call.get('mic_stream_epoch', 0):
                 return
             call['mic_stopped_epoch'] = max(epoch, call.get('mic_stopped_epoch', 0))
+        closer = getattr(self.calls, 'close_audio_transport', None)
+        if callable(closer) and data.get('mediaProtocol') == 1:
+            pcm_format = self._format_for(call)
+            if pcm_format is not None:
+                closer(call['id'], pcm_format['generation'], data['streamEpoch'])
         with self._mic_lock:
             self._mic.clear()
             self._mic_owner = None
@@ -784,6 +840,8 @@ class CallMedia(CallIngressMixin):
                 return
         if ev.get("upgrade") or ev.get("active"):
             self._mark_video(call_id)
+        elif ev.get("active") is False and self.video is not None:
+            self.video.remote_stopped(call_id)
 
     def upgrade_video(self, call_id=""):
         """Asks the other side to turn the connected call into a video call.
@@ -897,7 +955,7 @@ class CallMedia(CallIngressMixin):
         with self._lock:
             self._audio_readers.pop(call_id, None)
             call = {"id": call_id, "peer": peer, "outgoing": True, "state": "",
-                    "video": bool(video), "group": group}
+                    "video": bool(video), "group": group, "placed_at": time.time()}
             if generation is not None:
                 call["native_generation"] = generation
             self._calls[call_id] = call
@@ -983,6 +1041,54 @@ class CallMedia(CallIngressMixin):
         self._ensure_audio(joined)
         return joined
 
+    # ------------------------------------------------------------ call links
+    def call_links_available(self):
+        """Whether this build creates call links and joins them (call_links.py)."""
+        if not callable(getattr(self.calls, "join_link", None)):
+            return False
+        built = getattr(sys.modules.get(type(self.calls).__module__), "call_links_available", None)
+        return built() if callable(built) else True
+
+    def create_link(self, video=False):
+        """{"link", "video"} of a new call link."""
+        return self.calls.create_link(video=video)
+
+    @_serialized
+    def join_link(self, link, video=False):
+        """Joins the call behind a call link: (its id, the layer's answer with
+        "waiting" and "admin"). Like joining an ongoing group call: the call
+        counts as answered here and its audio starts at once. It has no peer
+        and no group (call_links.py), and no chat records it."""
+        # meowcaller reads a link URL only as /audio/<token> or /video/<token>:
+        # WhatsApp's own /voice/<token> would be refused, so it gets the token
+        token = str(link).split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+        answer = self.calls.join_link(token, video=video)
+        joined = str(answer["call"])
+        # The client binds its microphone and speaker to this epoch. The
+        # callstate event below can reach it before the join answer has
+        # given the call its id, and is then dropped as another call's, so the
+        # answer carries the epoch too (a call link joined that way heard
+        # nothing and was heard by no one).
+        epoch = uuid.uuid4().hex
+        answer = dict(answer, mediaEpoch=epoch)
+        with self._lock:
+            self._elsewhere.discard(joined)
+            self._calls[joined] = {"id": joined, "peer": "", "outgoing": False, "state": "",
+                                   "video": bool(video), "connected": True, "group": "",
+                                   "link": True, "media_epoch": epoch}
+        self._note_answered(joined)
+        # someone waiting for an admin is not in the call yet: meowcaller's
+        # phase 4 brings ACTIVE (and the start of its duration) on admission
+        self._set_state(joined, "CONNECTING" if answer.get("waiting") else "ACTIVE")
+        self._ensure_audio(joined)
+        return joined, answer
+
+    def waiting_room(self, call_id):
+        return self.calls.waiting_room(call_id)
+
+    def decide_waiting(self, call_id, user, admit):
+        return self.calls.decide_waiting(call_id, user, admit)
+
     def _answer_held_invite(self, call_id, chat, video):
         """A call another device of this account started is still held by
         meowcaller as the invite it received (calls.own_device_offer): a fresh
@@ -1004,15 +1110,30 @@ class CallMedia(CallIngressMixin):
         return False
 
     def answered_here(self, call_id):
-        """{"at", "video"} of a call this client answered, or None."""
+        """{"at", "video", "link"} of a call this client answered, or None
+        ("link": joined through a call link, which no chat records)."""
         with self._lock:
             found = self._answered.get(call_id)
             return dict(found) if found else None
 
+    def participants_of(self, call_id):
+        """Everyone the call's group roster listed while it ran (this account
+        included), or [] for a call that never had one."""
+        with self._lock:
+            return list(self._participants.get(call_id) or ())
+
+    def _note_participants(self, call_id, participants):
+        with self._lock:
+            known = self._participants.pop(call_id, ())
+            self._participants[call_id] = roster_people(participants, known)
+            while len(self._participants) > ANSWERED_KEPT:
+                self._participants.pop(next(iter(self._participants)))
+
     def _note_answered(self, call_id):
         with self._lock:
             call = self._calls.get(call_id) or {}
-            self._answered[call_id] = {"at": time.time(), "video": bool(call.get("video"))}
+            self._answered[call_id] = {"at": time.time(), "video": bool(call.get("video")),
+                                       "link": bool(call.get("link"))}
             while len(self._answered) > ANSWERED_KEPT:
                 self._answered.pop(next(iter(self._answered)))
 

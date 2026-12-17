@@ -34,3 +34,36 @@ def confirm_exclusive_output(parent, i18n, event, check) -> None:
     if confirmed != wx.YES:
         check.SetValue(False)
     event.Skip()
+
+
+def offer_neural_noise_model_download(parent, main_window, event) -> None:
+    """On ticking the neural noise option, offer the model if it is not there.
+
+    Only on the way ON, and only when a call could not use the model right now
+    (core.call_neural_denoise.is_available: the file and onnxruntime). The
+    question says what happens meanwhile (the call uses WebRTC's noise
+    suppression) and then asks the same thing the Audio tab asks before the
+    download (size, source and licence), so one answer starts it. Either way
+    the option stays ticked: with "No" nothing is lost, and the neural stage
+    takes over by itself from the next call after the model is installed.
+
+    A modal question rather than a passing spoken line, for the same reason as
+    confirm_exclusive_output: the screen reader reads it natively and it cannot
+    be missed.
+    """
+    if event.IsChecked():
+        from core.call_neural_denoise import is_available
+        if not is_available():
+            from core.noise_model_text import confirmation_text
+            i18n = main_window.i18n
+            question = (f"{i18n.t('calls_neural_noise_download_prompt')}\n\n"
+                        f"{confirmation_text(i18n)}")
+            if wx.MessageBox(
+                question,
+                i18n.t("transcription_download_confirm_title"),
+                wx.YES_NO | wx.ICON_QUESTION,
+                parent,
+            ) == wx.YES:
+                from ui.dialogs.noise_model_section import run_noise_model_download
+                run_noise_model_download(parent, main_window)
+    event.Skip()

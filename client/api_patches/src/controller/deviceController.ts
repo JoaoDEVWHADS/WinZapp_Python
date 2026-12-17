@@ -16,6 +16,7 @@
 import { Chat } from '@wppconnect-team/wppconnect';
 import { Request, Response } from 'express';
 
+import { deleteMessageWithResult } from '../util/deleteMessageWithResult';
 import { CONTACT_PRESENCE_SOURCE } from '../util/contactPresenceRuntime';
 import {
   channelOlderPageIncomplete, pullChannelHistory, readNewestChannelUpdates,
@@ -32,6 +33,9 @@ import {
   SyncMessageListSchema,
 } from '../dto/sync';
 import { contactToArray, unlinkAsync } from '../util/functions';
+import { repairMissingStamps } from '../util/messageStampRepair';
+import { pageNumberOfLid, pageNumbersOfLids } from '../util/lidNumberPage';
+import { pageUnanchoredMessages } from '../util/unanchoredMessagePaging';
 import { readMyProfile } from '../util/profileRuntime';
 import { buildForwardRuntimeExpression } from '../util/forwardRuntime';
 import {
@@ -1260,21 +1264,19 @@ export async function deleteMessage(req: Request, res: Response) {
   const { phone, messageId, deleteMediaInDevice, onlyLocal } = req.body;
 
   try {
-    const result = await req.client.deleteMessage(
-      `${phone}`,
-      messageId,
-      onlyLocal,
-      deleteMediaInDevice
-    );
-    if (result) {
+    if (!Array.isArray(phone) || phone.length !== 1 || !messageId) {
       return res
-        .status(200)
-        .json({ status: 'success', response: { message: 'Message deleted' } });
+        .status(400)
+        .json({ status: 'error', message: 'Provide one phone and messageId' });
     }
-    return res.status(401).json({
-      status: 'error',
-      response: { message: 'Error unknown on delete message' },
-    });
+    const result = await deleteMessageWithResult(
+      req.client.page,
+      phone[0],
+      messageId,
+      deleteMediaInDevice,
+      onlyLocal
+    );
+    return res.status(200).json({ status: 'success', response: result });
   } catch (e) {
     req.logger.error(e);
     res
@@ -2945,84 +2947,12 @@ export async function getMessages(req: Request, res: Response) {
         }
       }
       if (!Array.isArray(response)) response = await req.client.page.evaluate(
-        async ({ chatId, targetCount }) => {
-          const keyOf = (m: any) =>
-            (m && m.id && (m.id._serialized || m.id)) || null;
-          const stampOf = (m: any) => Number(m?.t ?? m?.timestamp ?? 0) || 0;
-
-          const fetchBatch = async (anchor: string | null) =>
-            (window as any).WAPI.getMessages(chatId, {
-              count: targetCount,
-              direction: 'before',
-              id: anchor,
-            });
-
-          // First page: no anchor, so wa-js anchors on the chat's last received
-          // message and hands back the newest window it can.
-          let result = await fetchBatch(null);
-          if (!Array.isArray(result)) return result;
-
-          const seen = new Set<string>();
-          for (const m of result) {
-            const k = keyOf(m);
-            if (k) seen.add(String(k));
-          }
-
-          // Then page backwards from the oldest message we hold. Bounded by
-          // maxPages as well as by targetCount: this runs inside the one
-          // Puppeteer page that also serves live traffic, so an unbounded walk
-          // over a huge chat would stall every other request behind it.
-          let pages = 0;
-          const maxPages = 10;
-          while (result.length < targetCount && pages < maxPages) {
-            let oldest = result[0];
-            for (const m of result) {
-              if (stampOf(m) < stampOf(oldest)) oldest = m;
-            }
-            const anchor = keyOf(oldest);
-            if (!anchor) break;
-
-            let older;
-            try {
-              older = await fetchBatch(String(anchor));
-            } catch (e) {
-              // Surfaced rather than swallowed — a silent break here is exactly
-              // how the previous dead loop hid its own failure for weeks.
-              console.log(
-                `[browser-evaluate] paging failed for ${chatId} at anchor ${anchor}: ${e}`
-              );
-              break;
-            }
-            if (!Array.isArray(older) || older.length === 0) break;
-
-            // Stop on a page that adds nothing new; without this an anchor that
-            // keeps re-returning its own window loops until maxPages for free.
-            let added = 0;
-            for (const m of older) {
-              const k = keyOf(m);
-              if (!k || seen.has(String(k))) continue;
-              seen.add(String(k));
-              result.push(m);
-              added++;
-            }
-            if (added === 0) break;
-            pages++;
-          }
-
-          result.sort((a: any, b: any) => stampOf(a) - stampOf(b));
-          if (result.length > targetCount) {
-            // Keep the newest `targetCount` — the caller asked for a window
-            // ending at "now", and the final page can overshoot.
-            result = result.slice(result.length - targetCount);
-          }
-          console.log(
-            `[browser-evaluate] getMessages ${chatId}: ${result.length} msg(s) after ${pages} extra page(s)`
-          );
-          return result;
-        },
+        pageUnanchoredMessages,
         { chatId: phone, targetCount }
       );
     }
+    // A quote stand-in comes back without a time (util/messageStampRepair.ts).
+    response = await repairMissingStamps(req.client, response, req.logger);
     res.status(200).json({
       status: 'success',
       response: observePayload(SyncMessageListSchema, response, {
@@ -3457,7 +3387,10 @@ export async function getHistorySyncStatus(req: Request, res: Response) {
       //     including the workers, is fetched live and unintercepted. A page
       //     reporting a version other than the one start.js logged pinning is
       //     a version split, which is exactly the shape of a handshake that
-      //     stalls with no error.
+      //     stalls with no error — unless start.js also logged "/ left to
+      //     WhatsApp": the pinned document was not the full app, so the page
+      //     runs Meta's live build on purpose (docs/traps/
+      //     whatsapp-web-version-pin.md, "Never serve the login document").
       //   serviceWorker — a controlling service worker can serve the current
       //     build's assets past the document-only interception.
       await safe('pageVisibility', () => document.visibilityState);
@@ -4291,6 +4224,25 @@ export async function checkNumberStatus(req: Request, res: Response) {
       response = await req.client.checkNumberStatus(`${contato}`);
     }
 
+    // WhatsApp Web (2.3000.1052669929) answers a typed number with the
+    // person's @lid, not their number. WinZapp then kept the typed form, and
+    // a Brazilian number typed with the 9th digit WhatsApp does not use gave
+    // a second conversation next to the real one (2026-11-17). The number
+    // the @lid belongs to goes on the answer as `phoneNumber` ('<digits>@c.us').
+    const answered = response?.id?._serialized || response?.id;
+    if (typeof answered === 'string' && answered.endsWith('@lid')) {
+      try {
+        const number = await req.client.page.evaluate(pageNumberOfLid, answered);
+        if (number) response = { ...response, phoneNumber: number };
+      } catch (lookupError: any) {
+        req.logger.warn(
+          `[checkNumberStatus] number of the answered @lid unavailable: ${
+            lookupError?.name || 'error'
+          }`
+        );
+      }
+    }
+
     res.status(200).json({ status: 'success', response: response });
   } catch (error) {
     req.logger.error(error);
@@ -4391,6 +4343,34 @@ export async function getAllContacts(req: Request, res: Response) {
           c.isMyContact === true || c.isMe === true || activeChatIds.has(jid)
         );
       });
+
+      // A contact saved under an @lid carries its number in WhatsApp Web
+      // (Contact.phoneNumber), but WAPI's serializer leaves it out, so the
+      // client never learned that the @lid and the number are one person:
+      // 144 of 189 saved @lid contacts of a real account had no mapping and
+      // showed twice in "Add participant" (2026-11-17). The number goes on the
+      // row as `phoneNumber` ('<digits>@c.us'); a failure only leaves it out.
+      const lids = response
+        .map((c: any) => c?.id?._serialized || c?.id)
+        .filter((jid: any) => typeof jid === 'string' && jid.endsWith('@lid'));
+      if (lids.length) {
+        try {
+          const phones: Record<string, string> = await req.client.page.evaluate(
+            pageNumbersOfLids,
+            lids
+          );
+          for (const c of response) {
+            const jid = c?.id?._serialized || c?.id;
+            if (typeof jid === 'string' && phones?.[jid]) c.phoneNumber = phones[jid];
+          }
+        } catch (lookupError: any) {
+          req.logger.warn(
+            `[getAllContacts] @lid phone numbers unavailable: ${
+              lookupError?.name || 'error'
+            }`
+          );
+        }
+      }
     }
 
     res.status(200).json({
@@ -4964,6 +4944,116 @@ export async function getMessageAck(req: Request, res: Response) {
       status: 'error',
       message: 'Error on get message ack',
       error: String((e as any)?.message || e),
+    });
+  }
+}
+
+// Asks the phone for the chats beyond the first batch it sent. An iPhone caps
+// the INITIAL_BOOTSTRAP of a new link at 399 conversations and, for an account
+// with more, WhatsApp Web never learns of the rest. WhatsApp Web's own client
+// sends this request (RECENT_CONVERSATIONS_ON_DEMAND_REQUEST, type 15) when it
+// resumes after being offline (WAWebOfflineResumePrimarySnapshotRequest), with
+// 10 conversations of 10 messages; the answer is a history-sync chunk of type
+// RECENT_CONVERSATIONS_ON_DEMAND that WhatsApp Web already stores. Only
+// primaries that advertise `recentConversationsOnDemand` answer it, and the
+// request is sent at most once per call: the caller bounds the calls.
+export async function requestRecentConversations(req: Request, res: Response) {
+  /**
+     #swagger.tags = ["Chat"]
+     #swagger.autoBody=false
+     #swagger.security = [{
+            "bearerAuth": []
+     }]
+     #swagger.parameters["session"] = {
+      schema: 'NERDWHATS_AMERICA'
+     }
+   */
+  const body = (req.body || {}) as any;
+  const wantedConversations = Number(body.conversationCount);
+  const wantedMessages = Number(body.messagesPerConversation);
+  try {
+    const result = await req.client.page.evaluate(
+      async ({ conversationCount, messagesPerConversation }) => {
+        const out: any = {};
+        const req_ = (window as any).require;
+        if (typeof req_ !== 'function') {
+          out.error =
+            'WhatsApp Web module registry (window.require) unavailable';
+          return out;
+        }
+        let sender: any;
+        let pb: any;
+        try {
+          sender = req_('WAWebSendNonMessageDataRequest');
+          pb = req_('WAWebProtobufsE2E.pb');
+        } catch (e) {
+          out.error = `module lookup failed: ${e}`;
+          return out;
+        }
+        if (typeof sender?.sendPeerDataOperationRequest !== 'function') {
+          out.error = 'sendPeerDataOperationRequest missing from this build';
+          return out;
+        }
+        // Read by name: a renumbering in a future build must not send another
+        // request type. A build without it does not know the request at all.
+        const kind =
+          pb?.Message$PeerDataOperationRequestType
+            ?.RECENT_CONVERSATIONS_ON_DEMAND_REQUEST;
+        if (typeof kind !== 'number') {
+          out.error = 'this WhatsApp Web build has no recent-conversations request';
+          return out;
+        }
+        out.requestType = kind;
+
+        // The phone says whether it answers; asking one that does not only
+        // makes it show "Sync paused" on the lock screen.
+        try {
+          const caps = await req_(
+            'WAWebPrimaryDeviceCapabilities'
+          ).getPrimaryDeviceCapabilities();
+          out.primarySupports = caps?.recentConversationsOnDemand?.supported ?? null;
+        } catch (e) {
+          out.primarySupports = null;
+        }
+        if (out.primarySupports === false) {
+          out.error = 'the phone does not answer recent-conversations requests';
+          return out;
+        }
+
+        try {
+          await sender.sendPeerDataOperationRequest(kind, {
+            conversationCount,
+            messagesPerConversation,
+          });
+          out.requested = true;
+        } catch (e: any) {
+          out.error = `send failed: ${e?.message || e}`;
+        }
+        return out;
+      },
+      {
+        conversationCount: wantedConversations > 0 ? wantedConversations : 2000,
+        messagesPerConversation: wantedMessages > 0 ? wantedMessages : 10,
+      }
+    );
+
+    req.logger.info(
+      `[requestRecentConversations] ${JSON.stringify(result)}`
+    );
+    res.status(result?.error ? 500 : 200).json({
+      status: result?.error ? 'error' : 'success',
+      response: result,
+    });
+  } catch (e: any) {
+    req.logger.error(
+      `Error in requestRecentConversations: ${e?.message || e}\nStack: ${
+        e?.stack || ''
+      }`
+    );
+    res.status(500).json({
+      status: 'error',
+      response: 'Error on request recent conversations',
+      error: { message: e?.message || String(e) },
     });
   }
 }

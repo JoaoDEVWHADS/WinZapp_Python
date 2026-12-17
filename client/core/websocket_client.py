@@ -1,9 +1,12 @@
 import base64
 from core.call_media_ownership import accepts_media_epoch, media_fields, next_stream_epoch
+from core.call_audio_socketio import decode_remote_audio, socketio_binary_to_bytes
 import logging
 import threading
 import time
 import socketio
+from core.sticker_sound import sticker_audio_from_wpp
+from core.media_tab_order import MEDIA_SIZE_KEY, wpp_media_size
 from core.poll_events import on_poll_response
 from core.remote_message_star import on_star_changed
 from core.remote_message_delete import on_message_deleted
@@ -14,6 +17,7 @@ from core.remote_chat_delete import on_chat_deleted
 from core.remote_contact_state import on_contact_state
 from core.remote_profile_picture import on_picture_changed
 from core.remote_block_state import on_block_state
+from core.remote_key_health import on_key_store_health
 from core.remote_privacy_events import on_privacy_event
 from core.remote_chat_clear import apply_remote_clear, chat_cleared_payload
 import wx
@@ -25,6 +29,7 @@ from core.call_log import CALL_LOG_MESSAGE_TYPE, call_log_creator, call_log_payl
 from core.business_buttons import business_buttons
 from core.channels import server_id_of
 from core.chat_contact_names import find_contact_key
+from core.profile_names import apply_profile_name
 from core.commerce import (
     ORDER_MESSAGE_TYPE, ORDER_UPDATE_MESSAGE_TYPE, PRODUCT_MESSAGE_TYPE, order_payload,
     order_update_payload, product_payload,
@@ -33,12 +38,13 @@ from core.i18n import I18n
 from core.message_edit import MESSAGE_EDIT, clean_message_id, server_marks_edited
 from core.message_stars import remote_star_state
 from core.reaction_echo import reaction_echo_keys, take_matching_send
-from core.meta_ai import rich_response_text
+from core.meta_ai import RICH_REPLY_FLAG, rich_response_text
 from core.polls import poll_message_from_wpp
-from core import channel_invites
+from core import channel_invites, group_invites
 from core import events
 from core.sync_contracts import observe_payload
 from core.vcard_payload import contact_message_payload
+from core.wpp_message_time import GUESSED_TIMESTAMP, wpp_message_seconds, wpp_time_is_real
 from core.view_once import VIEW_ONCE_UNAVAILABLE_TYPE, is_view_once_unavailable
 from core.utils import looks_like_binary_blob, looks_like_jid, _slim_quoted_message, parse_bool_flag as _parse_bool_flag
 
@@ -84,34 +90,8 @@ def ack_to_status(wpp_ack):
 
 
 def _socketio_binary_to_bytes(value):
-    """Normalize a Socket.IO binary payload into bytes, or b"".
-
-    Node emits call audio as a Buffer inside an object. python-socketio
-    normally turns that into bytes, but test doubles and alternate transports
-    may surface Uint8Array-style lists or JSON Buffer objects.
-    """
-    if isinstance(value, str):
-        try:
-            return base64.b64decode(value, validate=True)
-        except (ValueError, TypeError):
-            return b""
-    if isinstance(value, bytes):
-        return value
-    if isinstance(value, bytearray):
-        return bytes(value)
-    if isinstance(value, list):
-        try:
-            return bytes(value)
-        except (TypeError, ValueError):
-            return b""
-    if isinstance(value, dict) and value.get("type") == "Buffer":
-        data = value.get("data")
-        if isinstance(data, list):
-            try:
-                return bytes(data)
-            except (TypeError, ValueError):
-                return b""
-    return b""
+    """Compatibility entry point shared with the remote-video handler."""
+    return socketio_binary_to_bytes(value)
 
 
 def phone_code_error_is_rate_limit(data) -> bool:
@@ -364,6 +344,7 @@ class WebSocketClient:
         self.sio.on("onack", self.on_wpp_ack)
         self.sio.on("phoneCode", self.on_wpp_phone_code)
         self.sio.on("phoneCodeError", self.on_wpp_phone_code_error)
+        self.sio.on("pairing-accepted", self.on_wpp_pairing_accepted)
         self.sio.on("status-find", self.on_wpp_status_find)
         self.sio.on("onpresencechanged", self.on_wpp_presence_changed)
         self.sio.on("chats-update", self.on_chats_update)
@@ -379,13 +360,16 @@ class WebSocketClient:
         self.sio.on("contact-state-changed", lambda data: on_contact_state(self, data))
         self.sio.on("profile-picture-changed", lambda data: on_picture_changed(self, data))
         self.sio.on("block-state-changed", lambda data: on_block_state(self, data))
+        self.sio.on("key-store-health", lambda data: on_key_store_health(self, data))
         self.sio.on("privacy-settings-changed", lambda data: on_privacy_event(self, data))
         self.sio.on("media-upload-progress", self.on_media_upload_progress)
         self.sio.on("media-download-progress", self.on_media_download_progress)
         self.sio.on("incomingcall", self.on_wpp_incoming_call)
         self.sio.on("callstate", self.on_wpp_call_state)
+        self.sio.on("callmedia", self.on_wpp_call_media)
         self.sio.on("call:audio:remote", self.on_call_audio_remote)
         self.sio.on("call:video:remote", self.on_call_video_remote)
+        self.sio.on("call:video:remote:stopped", self.on_call_video_remote_stopped)
         # These two handlers existed but were never registered — contact
         # name/photo updates and presence changes only ever reached the app
         # through onpresencechanged and the 5-minute contacts poll, so a
@@ -1909,7 +1893,8 @@ class WebSocketClient:
                                 "lastKnownPresence": p_state,
                             }
             else:
-                state = map_state(info.get("state"))
+                # A partial private update is not an explicit transition to offline.
+                state = map_state(info["state"]) if info.get("state") else ""
                 presences[chat_jid] = {
                     "lastKnownPresence": state,
                     "isOnline": info.get("isOnline"),
@@ -2003,9 +1988,30 @@ class WebSocketClient:
                         except Exception:
                             pass
                     continue
-                if contact.get("pushName") and contact["pushName"] != existing.get("pushName"):
-                    existing["pushName"] = contact["pushName"]
-                    updated = True
+                if contact.get("pushName"):
+                    # Every address of the person at once, and `name` with it
+                    # unless an address book names them (core/profile_names.py).
+                    mw = self.main_window
+                    phone = jid if jid.endswith("@s.whatsapp.net") else getattr(mw, "_lid_to_phone", {}).get(jid, "")
+                    lid = jid if jid.endswith("@lid") else getattr(mw, "_phone_to_lid", {}).get(jid, "")
+                    aliases = [jid, phone, phone.rsplit("@", 1)[0] + "@c.us" if phone else "", lid]
+                    stamps = getattr(mw, "_pushname_stamps", None)
+                    if stamps is None:
+                        stamps = mw._pushname_stamps = {}
+                    if apply_profile_name(
+                            mw.contacts, getattr(mw, "_presence_pushname_map", {}), stamps,
+                            aliases, contact["pushName"], time.time(), authoritative=True,
+                            chats=getattr(mw, "chats", None)):
+                        updated = True
+                        repaint = getattr(mw, "_repaint_rows_for_name_change", None)
+                        if repaint is not None:
+                            repaint(aliases)
+                        for alias in aliases:
+                            if alias in mw.contacts and alias != jid and hasattr(mw, "db"):
+                                try:
+                                    mw.db.upsert_contact(alias, mw.contacts[alias])
+                                except Exception:
+                                    pass
                 if contact.get("profilePicUrl") and contact["profilePicUrl"] != existing.get("profilePicUrl"):
                     existing["profilePicUrl"] = contact["profilePicUrl"]
                     updated = True
@@ -2240,6 +2246,16 @@ class WebSocketClient:
                 logging.warning(
                     "[WebSocketClient] pairing-code failure details: %r", details
                 )
+            # Before any code was shown the connect dialog is blocked in its
+            # 90 s phoneCode wait, and it only reads _phone_code_error after
+            # that wait. host.layer.js gives up on a rate limit instead of
+            # retrying, so no code can follow it: end the wait now, and the
+            # dialog says WhatsApp refused instead of sitting on "connecting".
+            # Other failures still wait — host.layer.js retries those itself.
+            if (not self._phone_code_value
+                    and self._phone_code_rate_limited
+                    and not self._phone_code_event.is_set()):
+                self._phone_code_event.set()
             if name in ("LinkCodeExpired", "LinkCodeRefreshFailed"):
                 # The quota verdict is read here, not inside the announcement:
                 # CallAfter runs on the wx thread whenever it gets there, and
@@ -2249,8 +2265,50 @@ class WebSocketClient:
                     self._announce_pairing_code_expired,
                     self._phone_code_rate_limited,
                 )
+            elif name == "PairingNotCompleted":
+                wx.CallAfter(self._announce_pairing_not_completed)
         except Exception:
             logging.exception("[WebSocketClient] on_wpp_phone_code_error error")
+
+    def on_wpp_pairing_accepted(self, data):
+        """The phone accepted this session's pairing and WhatsApp Web confirmed
+        the login (statusFind qrReadSuccess). `paired` is only set on
+        session-logged, which can come much later or not at all; until then a
+        relaunch read the session as an unfinished pairing and discarded a
+        device the phone lists as linked (macOS report, 2026-11-24).
+        Recorded per session, so it speaks only for the token it names —
+        see connect.pairing_was_accepted()."""
+        try:
+            if not isinstance(data, dict) or not self._belongs_to_this_session(data):
+                return
+            session = str(data.get("session") or "")
+            if not session:
+                return
+            pi = self.main_window.settings.setdefault("privateinfo", {})
+            if pi.get("link_accepted_session") != session:
+                pi["link_accepted_session"] = session
+                self.main_window.save_settings()
+            logging.info("[WebSocketClient] pairing accepted by the phone for this session.")
+        except Exception:
+            logging.exception("[WebSocketClient] on_wpp_pairing_accepted error")
+
+    def _announce_pairing_not_completed(self):
+        """host.layer.js gave up on a pairing after the phone answered it: the
+        login was never confirmed, or WhatsApp Web never connected after it
+        (wppconnect_pairing_completion_patch.py). Only `session-logged` closes
+        the pairing dialog, so without this it went on saying "Enter the
+        pairing code" for good (macOS report, 2026-11-24). Same rules as
+        _announce_pairing_code_expired(): only while the dialog is up, on the
+        wx thread."""
+        try:
+            if not self.main_window._is_pairing_dialog_active():
+                return
+            self.main_window.error_sound.play()
+            self.main_window.speak_output.output(self.i18n.t("pairing_failed_msg"))
+        except Exception:
+            logging.exception(
+                "[WebSocketClient] Failed to announce the unfinished pairing."
+            )
 
     def _announce_pairing_code_expired(self, rate_limited: bool = False):
         """Say out loud that the code on the pairing dialog is dead.
@@ -2659,6 +2717,8 @@ class WebSocketClient:
                     payload.get("offerReceivedWhileOffline", False)
                 ),
             }
+            if payload.get("isMultiparty") is True:
+                normalized["isMultiparty"] = True
             if not normalized["id"] and not normalized["peerJid"]:
                 logging.warning("[WebSocketClient] incomingcall without id or peer: %r", data)
                 return
@@ -2692,6 +2752,17 @@ class WebSocketClient:
             wx.CallAfter(self.main_window.on_voice_call_state_event, normalized)
         except Exception:
             logging.exception("[WebSocketClient] on_wpp_call_state error")
+
+    def on_wpp_call_media(self, data):
+        """Forward the page's media-health sample of the active call."""
+        try:
+            if not isinstance(data, dict) or not self._belongs_to_this_session(data):
+                return
+            payload = data.get("data") or data
+            if isinstance(payload, dict):
+                wx.CallAfter(self.main_window.on_call_media_sample, dict(payload))
+        except Exception:
+            logging.exception("[WebSocketClient] on_wpp_call_media error")
 
     def send_call_microphone_audio(self, pcm: bytes):
         """Send a Python-captured PCM frame to the page call bridge."""
@@ -2739,20 +2810,28 @@ class WebSocketClient:
                 return
             expected = (getattr(self.main_window, '_active_voice_call', None) or {}).get('media_epoch')
             if not accepts_media_epoch(expected, data):
+                # Counted, not spoken: a call whose remote audio is all dropped
+                # here is silent for the user and left no trace (issue #875).
+                # Per call: a new call's frames carry a new epoch, so its drops
+                # are counted from one and logged again.
+                tag = data.get('mediaEpoch')
+                if getattr(self, "_call_remote_audio_drop_tag", None) != tag:
+                    self._call_remote_audio_drop_tag = tag
+                    self._call_remote_audio_epoch_drops = 0
+                dropped = getattr(self, "_call_remote_audio_epoch_drops", 0) + 1
+                self._call_remote_audio_epoch_drops = dropped
+                if dropped in (1, 50, 500):
+                    logging.warning(
+                        "[call_audio] remote audio dropped by media epoch (%d in this call): "
+                        "client_bound=%s frame_tagged=%s",
+                        dropped, bool(expected), 'mediaEpoch' in data)
                 return
-            pcm = _socketio_binary_to_bytes(data.get("pcm"))
-            if not pcm:
+            frame = decode_remote_audio(data)
+            if frame is None:
                 return
-            try:
-                sample_rate = int(data.get("sampleRate") or 48000)
-            except (TypeError, ValueError):
-                sample_rate = 48000
             handler = getattr(self.main_window, "on_call_remote_audio", None)
             if handler is not None:
-                if 'mediaEpoch' in data:
-                    handler(pcm, sample_rate, media_epoch=data['mediaEpoch'])
-                else:
-                    handler(pcm, sample_rate)
+                frame.deliver_to(handler)
         except Exception:
             logging.exception("[WebSocketClient] on_call_audio_remote error")
 
@@ -2838,6 +2917,20 @@ class WebSocketClient:
                         handler(jpeg)
         except Exception:
             logging.exception("[WebSocketClient] on_call_video_remote error")
+
+    def on_call_video_remote_stopped(self, data):
+        """The other side turned its camera off (Neonize): clear the last frame."""
+        try:
+            if not isinstance(data, dict) or not self._belongs_to_this_session(data):
+                return
+            expected = (getattr(self.main_window, '_active_voice_call', None) or {}).get('media_epoch')
+            if not accepts_media_epoch(expected, data):
+                return
+            handler = getattr(self.main_window, "on_call_remote_video_stopped", None)
+            if handler is not None:
+                handler()
+        except Exception:
+            logging.exception("[WebSocketClient] on_call_video_remote_stopped error")
 
     def on_wpp_ack(self, data):
         try:
@@ -2936,9 +3029,12 @@ class WebSocketClient:
                 remote_jid = self._clean_jid(to_jid if from_me else from_jid)
             status_participant = ""
 
-        ts = wpp_msg.get("timestamp") or wpp_msg.get("t", int(time.time()))
-        if ts > 1_000_000_000_000:
-            ts //= 1000
+        # A quote stand-in has no t (core/wpp_message_time.py): "now" is only
+        # the last resort, flagged so a sync keeps the time already stored.
+        ts = wpp_message_seconds(wpp_msg)
+        timestamp_guessed = not wpp_time_is_real(wpp_msg)
+        if ts is None:
+            ts = int(time.time())
 
         msg_type = wpp_msg.get("type", "chat")
         # Older Neonize builds stored these proto messages as "unknown" while
@@ -2963,6 +3059,7 @@ class WebSocketClient:
         # Meta AI's replies are "rich_response" messages with no body: the
         # words are in richResponse/unifiedResponse (core/meta_ai.py). Without
         # this the reply rendered as a row holding only the sender and time.
+        _is_rich_reply = msg_type == "rich_response"
         if msg_type == "rich_response":
             rich_text = rich_response_text(wpp_msg)
             if rich_text:
@@ -3049,6 +3146,9 @@ class WebSocketClient:
                 audio_message["mimetype"] = audio_mimetype
             if audio_file_name:
                 audio_message["fileName"] = audio_file_name
+            audio_size = wpp_media_size(wpp_msg)
+            if audio_size:
+                audio_message[MEDIA_SIZE_KEY] = audio_size
 
             message_content = {"audioMessage": audio_message}
             # Preserve the PTT/voice-note flag: WPPConnect reports voice notes
@@ -3081,6 +3181,9 @@ class WebSocketClient:
                     "mediaKey": _safe_media_key(wpp_msg.get("mediaKey"))
                 }
             }
+            image_size = wpp_media_size(wpp_msg)
+            if image_size:
+                message_content["imageMessage"][MEDIA_SIZE_KEY] = image_size
         elif msg_type == "video":
             seconds_val = _media_seconds(wpp_msg)
             vid_caption = wpp_msg.get("caption", "") or ""
@@ -3097,6 +3200,9 @@ class WebSocketClient:
                     "mediaKey": _safe_media_key(wpp_msg.get("mediaKey"))
                 }
             }
+            video_size = wpp_media_size(wpp_msg)
+            if video_size:
+                message_content["videoMessage"][MEDIA_SIZE_KEY] = video_size
         elif msg_type == "document":
             # A normal send/receive populates the top-level convenience
             # fields (filename/size) WPPConnect's wa-js model sets on the
@@ -3142,6 +3248,9 @@ class WebSocketClient:
                     "mediaKey": _safe_media_key(wpp_msg.get("mediaKey"))
                 }
             }
+            sticker_sound = sticker_audio_from_wpp(wpp_msg)
+            if sticker_sound:
+                message_content["stickerMessage"]["stickerAudio"] = sticker_sound
         elif msg_type in ("location", "liveLocation"):
             # main.py/conversations.py both already handle locationMessage /
             # liveLocationMessage (rendered as a static "📍 Localização" bubble
@@ -3174,6 +3283,11 @@ class WebSocketClient:
         elif msg_type in channel_invites.WPP_TYPES:
             # an invitation to follow a channel or to be its admin
             invite = channel_invites.from_wpp(msg_type, wpp_msg)
+            if invite is not None:
+                msg_type, message_content = invite
+        elif msg_type == group_invites.WPP_TYPE:
+            # an invitation to join a group (issue 1160)
+            invite = group_invites.from_wpp(msg_type, wpp_msg)
             if invite is not None:
                 msg_type, message_content = invite
         elif msg_type == "buttons":
@@ -3366,12 +3480,16 @@ class WebSocketClient:
         # through on_new_message(), appending yesterday's rows as new arrivals.
         if "isMdHistoryMsg" in wpp_msg:
             normalized["isMdHistoryMsg"] = wpp_msg["isMdHistoryMsg"]
+        if timestamp_guessed:
+            normalized[GUESSED_TIMESTAMP] = True
 
         # WhatsApp Web's own record that the message was edited — without it the
         # "Editada" marker only ever existed locally and every sync erased it
         # (core/message_edit.server_marks_edited()).
         if not _is_edit_event and server_marks_edited(wpp_msg):
             normalized["_edited"] = True
+        if _is_rich_reply:
+            normalized[RICH_REPLY_FLAG] = True
         normalized.update(remote_star_state(wpp_msg))
         buttons = business_buttons(wpp_msg)
         if wpp_msg.get("businessTemplateIncomplete") is True:

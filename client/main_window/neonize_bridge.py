@@ -14,6 +14,7 @@ import time
 import wx
 
 from core import connection_engine as engines
+from main_window.port_notice import port_notice
 
 
 #: Seconds between two attempts to start a bridge that went away.
@@ -88,12 +89,28 @@ class NeonizeBridgeMixin:
                         logging.info("MainWindow: the neonize bridge was gone and is running again")
                     else:
                         logging.error("MainWindow: the neonize bridge is gone and could not be restarted")
+                        self._warn_bridge_port_problem(bridge)
             except Exception:
                 logging.exception("MainWindow: restarting the neonize bridge failed")
             finally:
                 self._neonize_reviving = False
 
         threading.Thread(target=_run, name="neonize-bridge-revive", daemon=True).start()
+
+    def _warn_bridge_port_problem(self, bridge) -> bool:
+        """When *bridge* (a NeonizeBridge whose start() returned False) failed
+        because of the port, tell the user what and how to fix it, and return
+        True; any other cause is left to the caller. Shown also in a start in the
+        background: the app would otherwise just be offline, with nothing said."""
+        from core import neonize_bridge_process as process
+
+        failure = getattr(bridge, "failure", "")
+        if failure == process.FAIL_PORT_BUSY:
+            return port_notice(self, "neonize_port_busy_message", port=bridge.port) or True
+        if failure == process.FAIL_OTHER_PORT:
+            return port_notice(self, "neonize_port_other_message", port=bridge.port,
+                               running=bridge.running_port) or True
+        return False
 
     def _uses_neonize(self) -> bool:
         engine = getattr(self, "wpp_engine", None)
@@ -145,12 +162,17 @@ class NeonizeBridgeMixin:
             self._finish_pending_deletions_on_bridge()
             return
         logging.error("MainWindow: neonize bridge is not available")
+        if self._warn_bridge_port_problem(self.neonize_bridge):
+            return
         if not getattr(self, "background_mode", False):
-            wx.MessageBox(
-                self.i18n.t("neonize_bridge_unavailable_message"),
-                self.i18n.t("neonize_bridge_unavailable_title"),
-                wx.OK | wx.ICON_ERROR,
-            )
+            message = self.i18n.t("neonize_bridge_unavailable_message")
+            title = self.i18n.t("neonize_bridge_unavailable_title")
+            # Said at once, before any dialog: a modal box opened from inside
+            # __init__ crashed with 0x8001010d (a COM call-out during the screen
+            # reader's input-synchronous call) and took the notice with it.
+            self.output(message, interrupt=True)
+            # The box itself waits for the main loop.
+            wx.CallAfter(wx.MessageBox, message, title, wx.OK | wx.ICON_ERROR)
 
     def _use_neonize_bridge_secret(self):
         """The bridge only answers to its own secret. It stands in for the API key

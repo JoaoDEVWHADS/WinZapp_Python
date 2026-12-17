@@ -5,11 +5,12 @@ MainWindow instance, so every attribute set in MainWindow.__init__ is
 available here.
 """
 
+from core.page_size import messages_page_size
 import logging
 import threading
 import time
 import wx
-from core.sync_lifecycle import capture_sync_context, sync_context_is_current, record_phone_request_attempt
+from core.sync_lifecycle import capture_sync_context, sync_context_is_current, record_phone_request_attempt, schedule_backfill
 from concurrent.futures import (
     ThreadPoolExecutor,
     as_completed,
@@ -25,9 +26,51 @@ from core.page_heap import collect_after_batch
 from core.sync_progress import ProgressThrottle
 from core.media_on_disk import already_stored
 from core import short_chat_rest
+from core import gap_phone_repair
 from main_window import history_boundary
 from main_window.message_rules import describe_history_sync_health
 from main_window.history import HistoryMixin
+
+
+def _in_history_gap(window, jid: str) -> bool:
+    """Whether any address form of *jid* is a known history gap."""
+    gaps = set(getattr(window, "_history_gap_jids", ()) or ())
+    if not gaps:
+        return False
+    forms_of = getattr(window, "_jid_address_forms", None)
+    forms = set(forms_of(jid)) if callable(forms_of) else set()
+    forms.add(jid)
+    return bool(forms & gaps)
+
+
+def _wake_backfill_for_opened_chat(window, jid: str) -> None:
+    """Queue a short non-exhausted opened chat and wake the backfill loop."""
+    if history_ends_on_server(jid):
+        return
+    canonical = window._canonical_backfill_jid(jid)
+    forms = set(window._jid_address_forms(jid))
+    forms.add(canonical)
+    if forms & getattr(window, "_exhausted_chats", set()):
+        return
+    local_count_fn = getattr(window, "_local_record_count", None)
+    page_target_fn = getattr(window, "history_page_target", None)
+    if not callable(local_count_fn) or not callable(page_target_fn):
+        return
+    count = local_count_fn(canonical)
+    in_gap = _in_history_gap(window, jid)
+    if not gap_phone_repair.needs_phone_history(count, page_target_fn(), in_gap):
+        return
+    already_pending = (
+        callable(getattr(window, "_is_backfill_pending", None))
+        and window._is_backfill_pending(canonical)
+    )
+    if not already_pending and callable(getattr(window, "_keep_backfill_pending", None)):
+        window._keep_backfill_pending(canonical, count)
+        persist_pending = getattr(window, "_persist_backfill_pending_state", None)
+        if callable(persist_pending):
+            persist_pending()
+    if getattr(window, "_wa_connected", False) and not getattr(window, "offline_mode", False):
+        schedule_backfill(window)
 
 
 class BackfillMixin:
@@ -153,12 +196,7 @@ class BackfillMixin:
         means "opening the conversation shows a full page without going back to
         the network".
         """
-        try:
-            return max(1, int(getattr(self, "settings", {})
-                              .get("user_interface", {})
-                              .get("messages_page_size", 200)))
-        except (AttributeError, TypeError, ValueError):
-            return 200
+        return messages_page_size(getattr(self, "settings", {}))
 
     def _history_session_is_gone(self) -> bool:
         """Whether an unreadable /history-sync-status means "stop", not "retry".
@@ -472,7 +510,15 @@ class BackfillMixin:
                 first_sighting = previous is None
                 still_landing = getattr(self, "_history_still_landing", False)
                 _done()
-                if grew or first_sighting or still_landing:
+                opened_fn = getattr(self, "_user_has_opened", None)
+                awaits_phone = callable(opened_fn) and gap_phone_repair.gap_awaits_phone(
+                    opened_fn(canonical),
+                    bool(forms & set(getattr(self, "_exhausted_chats", ()) or ())),
+                    (getattr(self, "_older_request_attempts", None) or {}).get(canonical, 0),
+                    getattr(self, "_MAX_PHONE_HISTORY_REQUESTS", 0),
+                    (getattr(self, "_older_requested_chats", None) or {}).get(canonical),
+                    time.time(), getattr(self, "_OLDER_REQUEST_GRACE", 0))
+                if grew or first_sighting or still_landing or awaits_phone:
                     counts[canonical] = count
                     pending.add(canonical)
                     return
@@ -636,6 +682,7 @@ class BackfillMixin:
         except Exception:
             pass
         if forms <= opened:
+            _wake_backfill_for_opened_chat(self, jid)
             return
         opened.update(forms)
         try:
@@ -644,6 +691,7 @@ class BackfillMixin:
                     "opened_conversations_v1", sorted(opened))
         except Exception as exc:
             logging.warning("[history-sync] could not persist opened conversations: %s", exc)
+        _wake_backfill_for_opened_chat(self, jid)
 
     def _user_has_opened(self, jid: str) -> bool:
         """Whether the phone may be asked about this chat's older history."""
@@ -853,7 +901,7 @@ class BackfillMixin:
 
                 if not sync_context_is_current(self, context):
                     return
-                if self._voice_call_in_progress():
+                if self._background_work_paused():
                     # Logged once per call, not once per second: this loop
                     # re-checks every second and the line was filling the log
                     # file users are asked to send.
@@ -963,7 +1011,7 @@ class BackfillMixin:
                         "[deep-backfill] Pass %d: walking %d of %d chat(s) further back.",
                         attempt, len(window), len(deep_pending))
                     for jid in window:
-                        if self._voice_call_in_progress():
+                        if self._background_work_paused():
                             break
                         if getattr(self, "_sync_run_id", 0) != my_run:
                             return
@@ -1080,7 +1128,8 @@ class BackfillMixin:
                 _target = self.history_page_target()
                 oldest_before = {
                     j: self._anchor_identity(self._oldest_stored_message(j))
-                    for j, c in counts_before.items() if c < _target
+                    for j, c in counts_before.items()
+                    if c < _target or _in_history_gap(self, j)
                 }
                 # The chats whose fetch was answered, for the rest below: a fetch
                 # that timed out or met a dropped connection says nothing about
@@ -1134,7 +1183,9 @@ class BackfillMixin:
                         # is exactly the question being asked here.
                         attempts.pop(jid, None)
                         older_arrived.add(jid)
-                    if now >= self.history_page_target() or now > was:
+                    in_gap = _in_history_gap(self, jid)
+                    if now > was or not gap_phone_repair.needs_phone_history(
+                            now, self.history_page_target(), in_gap):
                         continue
                     if history_ends_on_server(jid):
                         # A channel: its updates are on WhatsApp's server, read
@@ -1573,7 +1624,7 @@ class BackfillMixin:
         by _media_sync_candidate() before counting, so Y is what can still be
         downloaded, not every media message in memory.
         """
-        if self._voice_call_in_progress():
+        if self._background_work_paused():
             logging.info("[sync_media_for_all_chats] paused during voice call or audio recording")
             return 0
 
@@ -1583,7 +1634,7 @@ class BackfillMixin:
         allowed = None if jids is None else {self._normalize_jid(j) for j in jids if j}
         tasks = [
             msg
-            for key, chat in self.chats.items()
+            for key, chat in list(self.chats.items())
             if (allowed is None or self._normalize_jid(chat.get("remoteJid") or key) in allowed)
             for msg in chat.get("messages", {}).get("messages", {}).get("records", [])
             if (msg.get("messageType") in _MEDIA_TYPES or msg.get("type") in _MEDIA_TYPES)
@@ -1598,7 +1649,7 @@ class BackfillMixin:
         downloaded = 0
         timeout = self._MEDIA_SYNC_TIMEOUT
         def _download(msg):
-            if self._voice_call_in_progress():
+            if self._background_work_paused():
                 return False
             if should_stop is not None and should_stop():
                 return False

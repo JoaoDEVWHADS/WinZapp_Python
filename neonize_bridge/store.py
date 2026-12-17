@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS channel_posts(
     ts INTEGER DEFAULT 0, data TEXT NOT NULL, raw BLOB, upto INTEGER DEFAULT 0,
     PRIMARY KEY(channel, id));
 CREATE INDEX IF NOT EXISTS channel_posts_by_server_id ON channel_posts(channel, server_id);
+CREATE TABLE IF NOT EXISTS lid_map(
+    lid TEXT PRIMARY KEY, pn TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS lid_map_by_pn ON lid_map(pn);
+-- messages WhatsApp holds to reveal later (scheduled_messages.py): never in msgs
+-- until the server reveals them; the list and the unschedule survive a restart
+CREATE TABLE IF NOT EXISTS scheduled_messages(
+    rkid TEXT PRIMARY KEY, chat TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL,
+    due INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending');
+CREATE INDEX IF NOT EXISTS scheduled_messages_by_chat ON scheduled_messages(chat, status);
 """
 
 # Databases written before the bridge's names were in English use these table and
@@ -91,8 +100,15 @@ def migrate_legacy_schema(conn):
 # nobody's to read nor to mark as read.
 SYSTEM_TYPES = ("gp2", "call_log")
 
+def _phone_key(jid):
+    text = str(jid or "").strip()
+    if text.endswith("@c.us"):
+        return text[:-len("@c.us")] + "@s.whatsapp.net"
+    return text
+
+
 CHAT_FIELDS = {"name", "ts", "unread", "marked_unread", "archived", "pinned", "muted", "locked",
-               "ephemeral", "ephemeral_ts", "history_end"}
+               "ephemeral", "ephemeral_ts", "history_end", "omitted", "account_lid"}
 
 
 #: receipt stage -> WhatsApp Web ack
@@ -131,6 +147,11 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         with self._lock:
+            # Offline delivery performs thousands of small durable commits.
+            # WAL avoids recreating/flushing a rollback journal for each one
+            # and lets snapshot readers proceed while the bridge is writing.
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=FULL")
             migrate_legacy_schema(self._conn)
             self._conn.executescript(SCHEMA)
             try:    # databases created before the locked column
@@ -141,6 +162,11 @@ class Store:
                 self._conn.execute("ALTER TABLE msgs ADD COLUMN raw BLOB")
             except sqlite3.OperationalError:
                 pass
+            for column in ("kind TEXT NOT NULL DEFAULT 'text'", "payload BLOB"):
+                try:    # scheduled photos and videos (scheduled_messages.py)
+                    self._conn.execute(f"ALTER TABLE scheduled_messages ADD COLUMN {column}")
+                except sqlite3.OperationalError:
+                    pass
             try:    # databases created before this column
                 self._conn.execute("ALTER TABLE chats ADD COLUMN read_ts INTEGER DEFAULT 0")
             except sqlite3.OperationalError:
@@ -161,6 +187,14 @@ class Store:
                 pass
             try:    # the anchor the phone answered with nothing new (older_history.py)
                 self._conn.execute("ALTER TABLE chats ADD COLUMN history_exhausted TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:    # omitted metadata history flag + account LID (omitted_history.py)
+                self._conn.execute("ALTER TABLE chats ADD COLUMN omitted INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                self._conn.execute("ALTER TABLE chats ADD COLUMN account_lid TEXT DEFAULT ''")
             except sqlite3.OperationalError:
                 pass
             try:    # how far up a cached channel update's answer reached (channel_updates.py)
@@ -317,10 +351,13 @@ class Store:
             self._conn.execute("UPDATE contacts SET name=? WHERE jid=?", (name or "", jid))
             self._conn.commit()
 
-    def contacts_in_batch(self, rows):
+    def contacts_in_batch(self, rows, keep_pushname=False):
         """Rows (jid, name, pushname), in one transaction. Like `contact`, an empty
         field keeps what is stored; only what differs is written. Returns how many
-        saved names (`name`) are new or changed."""
+        saved names (`name`) are new or changed.
+
+        `keep_pushname`: a nickname already stored is not replaced (a history
+        block's names are a snapshot, older than what live messages stored)."""
         changed = 0
         with self._lock:
             for jid, name, pushname in rows:
@@ -335,7 +372,7 @@ class Store:
                 if name and name != r["name"]:
                     self._conn.execute("UPDATE contacts SET name=? WHERE jid=?", (name, jid))
                     changed += 1
-                if pushname and pushname != r["pushname"]:
+                if pushname and pushname != r["pushname"] and not (keep_pushname and r["pushname"]):
                     self._conn.execute("UPDATE contacts SET pushname=? WHERE jid=?",
                                        (pushname, jid))
             self._conn.commit()
@@ -497,11 +534,64 @@ class Store:
                 "SELECT who, response, guests FROM event_responses WHERE msg=? ORDER BY ts, rowid",
                 (msg_id,))]
 
+    # ---------------------------------------------------- scheduled messages
+    def scheduled_put(self, rkid, chat, msg_id, text, due, status="pending",
+                      kind="text", payload=None):
+        """`kind` is "text", "image" or "video"; for a media `text` is its
+        caption and `payload` the serialized message to show once revealed."""
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO scheduled_messages(rkid, chat, id, text, due, status, "
+                "kind, payload) VALUES (?,?,?,?,?,?,?,?)",
+                (rkid, chat, msg_id, text, int(due), status, kind, payload))
+            self._conn.commit()
+
+    def scheduled_list(self, chat, status="pending"):
+        """[{rkid, chat, id, text, due, status, kind, payload}] of a chat, soonest first."""
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(
+                "SELECT rkid, chat, id, text, due, status, kind, payload FROM scheduled_messages "
+                "WHERE chat=? AND status=? ORDER BY due, rowid", (chat, status))]
+
+    def scheduled_get(self, rkid=None, msg_id=None):
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT rkid, chat, id, text, due, status, kind, payload FROM scheduled_messages WHERE "
+                + ("rkid=?" if rkid is not None else "id=?"),
+                (rkid if rkid is not None else msg_id,)).fetchone()
+        return dict(r) if r else None
+
+    def scheduled_expire(self, before):
+        """Marks 'expired' the pending ones due before `before` whose
+        notification this bridge never saw (it was off when WhatsApp revealed them)."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE scheduled_messages SET status='expired' WHERE status='pending' AND due<?",
+                (int(before),))
+            self._conn.commit()
+
+    def scheduled_status(self, rkid, status):
+        with self._lock:
+            self._conn.execute("UPDATE scheduled_messages SET status=? WHERE rkid=?", (status, rkid))
+            self._conn.commit()
+
     def wpp_message(self, msg_id):
         """The message (WhatsApp Web format) of an id, in any chat, or None."""
         with self._lock:
             r = self._conn.execute("SELECT data FROM msgs WHERE id=?", (msg_id,)).fetchone()
         return json.loads(r["data"]) if r else None
+
+    def set_media_record(self, msg_id, raw):
+        """Keeps `raw` as the media record of a stored message, changing nothing
+        else of it (its stars, edits and reactions stay). False if there is none
+        to keep or the message is not stored."""
+        if not raw:
+            return False
+        with self._lock:
+            done = self._conn.execute(
+                "UPDATE msgs SET raw=? WHERE id=?", (raw, msg_id)).rowcount
+            self._conn.commit()
+        return bool(done)
 
     def media_record(self, msg_id):
         """The media record of a message (any chat, or a cached channel
@@ -801,6 +891,56 @@ class Store:
                 "AND history_end IS NOT NULL", chats).fetchall()
         values = [int(r["history_end"]) for r in rows]
         return max(values) if values else None
+
+    def chat_omitted_info(self, chats):
+        """Returns {'chat': jid, 'account_lid': lid} when any key in `chats`
+        represents a chat known only from OmittedConversationMetadata."""
+        chats = [c for c in (chats or ()) if c]
+        if not chats:
+            return None
+        marks = ",".join("?" * len(chats))
+        with self._lock:
+            r = self._conn.execute(
+                f"SELECT jid, IFNULL(account_lid, '') AS account_lid FROM chats "
+                f"WHERE jid IN ({marks}) AND IFNULL(omitted, 0) != 0 "
+                "ORDER BY rowid ASC LIMIT 1", chats).fetchone()
+        if r is None:
+            return None
+        return {"chat": r["jid"], "account_lid": r["account_lid"] or ""}
+
+    def put_lid_mappings(self, pairs):
+        """Persists (lid, pn) mappings learned from history sync metadata."""
+        cleaned = []
+        for lid, pn in pairs or ():
+            l = str(lid or "").strip()
+            p = _phone_key(pn)
+            if l.endswith("@lid") and p.endswith("@s.whatsapp.net"):
+                cleaned.append((l, p))
+        if not cleaned:
+            return
+        with self._lock:
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO lid_map(lid, pn) VALUES (?, ?)", cleaned)
+            self._conn.commit()
+
+    def phone_of_lid(self, lid):
+        """Returns mapped phone JID for `lid`, or '' if unknown."""
+        l = str(lid or "").strip()
+        if not l:
+            return ""
+        with self._lock:
+            r = self._conn.execute("SELECT pn FROM lid_map WHERE lid=?", (l,)).fetchone()
+        return str(r["pn"]) if r and r["pn"] else ""
+
+    def lid_of_phone(self, pn):
+        """Returns mapped LID JID for `pn`, or '' if unknown."""
+        p = _phone_key(pn)
+        if not p:
+            return ""
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT lid FROM lid_map WHERE pn=? LIMIT 1", (p,)).fetchone()
+        return str(r["lid"]) if r and r["lid"] else ""
 
     def chat_exists(self, jid):
         with self._lock:

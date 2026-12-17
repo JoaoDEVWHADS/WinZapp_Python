@@ -1,7 +1,7 @@
 """MessageRowsMixin — part of ConversationsPanel (see ui/conversation_panel/__init__.py).
 
-Writing the open conversation's rows into ``messages_list`` without ever
-clearing it.
+Writing the open conversation's rows into ``messages_list`` without clearing
+it on refresh.
 
 A native ListView row is one MSAA object. ``DeleteAllItems()`` followed by
 re-``Append()``ing every row hands the screen reader a brand-new list, and
@@ -15,6 +15,7 @@ A row that did not change — the focused one above all — is not touched.
 """
 
 import logging
+import sys
 import time
 
 from core.list_row_diff import plan_row_diff
@@ -47,6 +48,40 @@ def row_text_unchanged(shown: str, wanted: str, limit: int = _LIST_CTRL_TEXT_UNI
     return keep > 0 and wanted_units[:keep] == shown_units[:keep]
 
 
+_EVENT_OBJECT_FOCUS = 0x8005
+_OBJID_CLIENT = -4
+
+
+def announce_row_focus(lst, index: int, notify=None) -> bool:
+    """Tell the screen reader that row *index* of *lst* has the focus.
+
+    Rows inserted above the focused one shift the native focus down with it,
+    so a following ``Focus(index)`` changes nothing and Windows raises no
+    focus event: NVDA keeps the object of the old row (issue 1093). This
+    raises ``EVENT_OBJECT_FOCUS`` for the row by hand (MSAA child id =
+    index + 1). Returns whether the event was sent; off Windows, or for a
+    list without a native handle, it does nothing.
+    """
+    if notify is None:
+        try:
+            import ctypes
+            notify = ctypes.windll.user32.NotifyWinEvent
+        except (AttributeError, ImportError, OSError):
+            return False
+    try:
+        hwnd = lst.GetHandle()
+    except Exception:
+        return False
+    if not hwnd or index < 0:
+        return False
+    try:
+        notify(_EVENT_OBJECT_FOCUS, hwnd, _OBJID_CLIENT, index + 1)
+    except Exception:
+        logging.debug("[announce_row_focus] NotifyWinEvent failed", exc_info=True)
+        return False
+    return True
+
+
 class MessageRowsMixin:
     """Per-row writes to the messages list."""
 
@@ -66,14 +101,15 @@ class MessageRowsMixin:
                 return ("id", mid)
         return ("object", id(msg))
 
-    def _sync_message_rows(self, old_rows: list, new_rows: list) -> None:
+    def _sync_message_rows(self, old_rows: list, new_rows: list, *, switching_chat=False) -> None:
         """Make ``messages_list`` show *new_rows*, given that it now shows
         *old_rows*, touching only the rows that differ.
 
         ``self._sorted_messages`` must already be *new_rows*: rendering a row
         (the unread separator's position, the ", N de M" suffix) reads it.
 
-        The one fallback is a control that does not match *old_rows* — a count
+        On Windows a different chat has no native row identity to preserve.
+        The fallback for a refresh is a control that does not match *old_rows* — a count
         that disagrees means a targeted delete or insert would land on the
         wrong row, so the control is resynced from scratch. That is a repair of
         an inconsistency, not a way to refresh, and it is logged.
@@ -91,6 +127,21 @@ class MessageRowsMixin:
         # The typing row, when showing, is one row past old_rows and stays
         # there: every delete/insert index below is within the message rows.
         control_rows = message_row_count(self)
+        # Preserve the typing row until sync_typing_row runs after refocusing.
+        # A same-chat refresh must never take this path, even if all IDs changed.
+        if switching_chat and sys.platform == "win32" and not typing_row_shown(self):
+            if self._message_list_mode == "listbox":
+                lst.SetItems(texts)
+            else:
+                lst.DeleteAllItems()
+                for index, text in enumerate(texts):
+                    lst.InsertItem(index, text)
+            logging.info(
+                "[_sync_message_rows] switched chats (%d to %d rows). render=%dms apply=%dms",
+                len(old_rows), total, (rendered - started) * 1000,
+                (time.monotonic() - rendered) * 1000)
+            return
+
         if control_rows != len(old_rows):
             logging.warning(
                 "[_sync_message_rows] list out of step (control=%d, backing=%d) "

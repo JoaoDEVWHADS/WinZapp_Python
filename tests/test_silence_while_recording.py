@@ -1,6 +1,8 @@
 import os
 import sys
 import types
+
+import pytest
 from unittest.mock import MagicMock
 
 try:
@@ -62,6 +64,7 @@ except ImportError:
     sys.modules["sound_lib.effects"].Tempo = object
 
 import ui.conversations as conversations_module
+import core.accessible_speech as accessible_speech
 from core.accessible_speech import AccessibleSpeechOutput
 from ui.accessible import (
     AccessibleDiscardVoiceMessage,
@@ -93,6 +96,12 @@ class _FakeAuto:
 
 
 class TestAccessibleSpeechOutputSuppression:
+    @pytest.fixture(autouse=True)
+    def _own_process_in_foreground(self, monkeypatch):
+        # These tests are about the suppression window, not about which
+        # window Windows has in front (a CI runner has none of ours).
+        monkeypatch.setattr(accessible_speech, "own_process_has_foreground", lambda: True)
+
     def test_output_dropped_while_suppressed(self):
         fake = _FakeOutput()
         speech = AccessibleSpeechOutput(
@@ -150,11 +159,12 @@ class TestAccessibleSpeechOutputSuppression:
 
 
 class TestVoiceRecordingSilenceActive:
-    def _make_stub(self, silence_setting, is_recording, has_panel=True):
+    def _make_stub(self, silence_setting, is_recording, has_panel=True, paused=False):
         stub = types.SimpleNamespace()
         stub.settings = {"speech_content": {"silence_while_recording": silence_setting}}
         if has_panel:
-            stub.conversations_panel = types.SimpleNamespace(_is_recording=is_recording)
+            stub.conversations_panel = types.SimpleNamespace(
+                _is_recording=is_recording, _recording_paused=paused)
         from main import MainWindow
         stub._voice_recording_silence_active = types.MethodType(
             MainWindow._voice_recording_silence_active, stub
@@ -172,6 +182,11 @@ class TestVoiceRecordingSilenceActive:
     def test_true_when_setting_enabled_and_recording(self):
         stub = self._make_stub(silence_setting=True, is_recording=True)
         assert stub._voice_recording_silence_active() is True
+
+    def test_false_while_paused(self):
+        # paused, the microphone keeps nothing: "Paused" and the preview are heard
+        stub = self._make_stub(silence_setting=True, is_recording=True, paused=True)
+        assert stub._voice_recording_silence_active() is False
 
     def test_false_when_no_conversations_panel_yet(self):
         stub = self._make_stub(silence_setting=True, is_recording=True, has_panel=False)
@@ -257,6 +272,17 @@ class TestSilenceSendVoiceFocusIfEnabled:
         assert stub.main_window.speak_output.focus_silence_calls == expected
         # silence() rides along on every one of them, for the SAPI case.
         assert stub.main_window.speak_output.silence_calls == expected
+
+    def test_noop_for_a_virtual_buffer_key_from_another_program(self, monkeypatch):
+        deferred = self._capture_deferred_calls(monkeypatch)
+        stub = self._make_stub(silence_enabled=True, extended_enabled=True)
+        stub.main_window._virtual_buffer_answering = True
+
+        stub._silence_send_voice_focus_if_enabled()
+
+        assert stub.main_window.speak_output.focus_silence_calls == 0
+        assert stub.main_window.speak_output.silence_calls == 0
+        assert deferred == []
 
     def test_extended_compat_off_suppresses_only_native_focus(self, monkeypatch):
         """With extended compatibility off, the automatic Send focus must stay

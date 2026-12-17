@@ -184,6 +184,9 @@ class _FakeSettingsMainWindow(_FakeMainWindow):
         self.settings = {}
         self.save_settings_calls = 0
 
+    def _schedule_save_settings(self, delay=2.0):
+        self.save_settings()  # written later, same outcome
+
     def save_settings(self):
         self.save_settings_calls += 1
 
@@ -196,6 +199,7 @@ class _ControlsStub:
     _format_speed         = ConversationsPanel._format_speed
     on_audio_timer        = ConversationsPanel.on_audio_timer
     on_audio_slider       = ConversationsPanel.on_audio_slider
+    _notify_audio_progress_changed = ConversationsPanel._notify_audio_progress_changed
     _apply_audio_speed    = ConversationsPanel._apply_audio_speed
 
     def __init__(self, sorted_messages, focused=0, current_video_msg_id=None,

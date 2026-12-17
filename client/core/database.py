@@ -32,6 +32,7 @@ import aiosqlite
 from cryptography.fernet import Fernet
 
 from core.phone_contacts import SYNCED_KEY, is_phone_synced
+from core.wpp_message_time import GUESSED_TIMESTAMP, keep_known_timestamp
 from core.quote_recovery import is_undecrypted_placeholder, keep_known_content, knows_content
 from core.star_storage import (
     preserve_stars, starred_messages, update_star_state, upgrade_starred_column)
@@ -40,6 +41,7 @@ from core.transcription.stored import (
     decision_time,
     fold_transcription,
     drop_all,
+    drop_kind,
     drop_model,
     may_hold_transcription,
     newer_decision,
@@ -887,10 +889,19 @@ class DatabaseManager:
                 result.append((row["remote_jid"], msg))
         return result
 
-    async def get_starred_messages(self, limit: int = 2000) -> list[tuple[str, dict]]:
-        """Every starred message of every chat, newest first, as
+    async def get_starred_messages(self, limit: int = 2000,
+                                   remote_jids=None) -> list[tuple[str, dict]]:
+        """Every starred message of every chat (or of the one chat whose
+        address forms are *remote_jids*), newest first, as
         ``(remote_jid, msg)``: the starred messages window (star_storage)."""
-        return await starred_messages(self, limit)
+        return await starred_messages(self, limit, remote_jids)
+
+    async def get_message_rows_page(self, before_rowid, limit: int, remote_jid: str = "") -> list:
+        """A page of still-encrypted rows for the history search
+        (core/history_search_store.py); *remote_jid* keeps it to one chat."""
+        from core.history_search_store import message_rows_page
+        jids = self._jid_variants(remote_jid) if remote_jid else None
+        return await message_rows_page(self, before_rowid, limit, jids)
 
     async def get_message_count(self, remote_jid: str) -> int:
         """Return total message count for a chat."""
@@ -954,12 +965,15 @@ class DatabaseManager:
     def _needs_stored_row(self, msg: dict) -> bool:
         """Whether writing *msg* has to read its stored row first."""
         return (self._video_wants_stored_duration(msg) or may_hold_transcription(msg)
-                or is_undecrypted_placeholder(msg))
+                or is_undecrypted_placeholder(msg) or bool(msg.get(GUESSED_TIMESTAMP)))
 
     def _apply_known_local_fields(self, msg: dict, stored: dict | None) -> dict:
         """_with_known_local_fields()'s rules over a row already read."""
         if stored is None:
             return with_known_transcription(msg, None)
+        # A time the sync guessed never rewrites a stored one (history paging
+        # writes straight through here, not through carry_over_known_timestamps).
+        msg = keep_known_timestamp(msg, stored)
         if is_undecrypted_placeholder(msg) and knows_content(stored):
             # A ciphertext never overwrites a message already decrypted here
             # (core/quote_recovery.keep_known_content).
@@ -1239,7 +1253,7 @@ class DatabaseManager:
         return await self._rewrite_transcription(remote_jids, message_id, value)
 
     async def delete_message_transcription(
-        self, remote_jids, message_id: str, deleted_at: float
+        self, remote_jids, message_id: str, deleted_at: float, description=None
     ) -> bool:
         """Delete the message's transcription under every JID in
         *remote_jids*. False when none of them has the row.
@@ -1247,13 +1261,19 @@ class DatabaseManager:
         Leaves a tombstone dated *deleted_at* rather than removing the key, so
         that a stale copy of the record still holding the text cannot bring it
         back through insert_message()'s rule — see core.transcription.stored.
+
+        *description* True deletes only the AI description the row holds, False
+        only its transcriptions (a video keeps both): the other category stays,
+        re-dated after the row's decision like the tombstone, and only a row
+        left with nothing becomes a tombstone (`stored.drop_kind()`). None
+        deletes everything.
         """
         return await self._rewrite_transcription(
-            remote_jids, message_id, tombstone(deleted_at)
+            remote_jids, message_id, tombstone(deleted_at), description
         )
 
     async def _rewrite_transcription(
-        self, remote_jids, message_id: str, value: dict
+        self, remote_jids, message_id: str, value: dict, description=None
     ) -> bool:
         """set/delete_message_transcription()'s single write: every JID, one
         hold of _write_lock, one commit.
@@ -1312,6 +1332,13 @@ class DatabaseManager:
                             later = next_decision_time(at, current)
                             if later != at:
                                 row_value = dict(value, at=later)
+                            if description is not None:
+                                row_value, dropped = drop_kind(
+                                    current, description, row_value["at"])
+                                if not dropped:
+                                    # None of that category on this row: it
+                                    # already agrees with what was asked.
+                                    continue
                     elif not may_hold_transcription(stored):
                         refused_withdrawn = True
                         continue
@@ -1570,10 +1597,10 @@ class DatabaseManager:
     # ── LID Mappings ────────────────────────────────────────────────────────
 
     async def get_lid_mappings(self) -> dict[str, str]:
-        """Return ``{lid_jid: phone_jid}``."""
+        """Return unambiguous pairs. Older stores can have two LIDs for one phone."""
         conn = await self._ensure_conn()
         cursor = await conn.execute(
-            "SELECT lid_jid, phone_jid FROM lid_mappings"
+            "SELECT lid_jid, phone_jid FROM lid_mappings GROUP BY phone_jid HAVING COUNT(*) = 1"
         )
         rows = await cursor.fetchall()
         return {r["lid_jid"]: r["phone_jid"] for r in rows}
@@ -1582,11 +1609,19 @@ class DatabaseManager:
         """Insert or update a single LID → phone mapping."""
         async with self._write_lock:
             conn = await self._ensure_conn()
-            await conn.execute(
-                "INSERT OR REPLACE INTO lid_mappings (lid_jid, phone_jid) VALUES (?, ?)",
-                (lid_jid, phone_jid),
-            )
-            await conn.commit()
+            try:
+                await conn.execute(
+                    "DELETE FROM lid_mappings WHERE phone_jid = ? AND lid_jid <> ?",
+                    (phone_jid, lid_jid),
+                )
+                await conn.execute(
+                    "INSERT OR REPLACE INTO lid_mappings (lid_jid, phone_jid) VALUES (?, ?)",
+                    (lid_jid, phone_jid),
+                )
+                await conn.commit()
+            except Exception:
+                await conn.rollback()
+                raise
 
     async def delete_lid_mapping(self, lid_jid: str) -> None:
         """Delete a single JID mapping."""

@@ -71,6 +71,7 @@ import logging
 import os
 import re
 import shutil
+import ssl
 import tarfile
 import tempfile
 import threading
@@ -79,7 +80,7 @@ import urllib.request
 import uuid
 from urllib.parse import urlparse
 
-from core.wa_version_catalogue import newest_build
+from core.wa_version_catalogue import newest_build, newest_listed_build
 from core.wa_version_lifecycle import (
     catalogue_identity, filesystem_path, package_target, resolution_roots, tree_lock, write_state,
 )
@@ -344,9 +345,12 @@ def sanity_check(new_dir: str, expected_version: str) -> bool:
     main = pkg.get("main")
     if not (isinstance(main, str) and os.path.isfile(os.path.join(new_dir, *main.split("/")))):
         return False
-    # start.js serves html/<newest build>.html; a package without it would pin
-    # a build it cannot assemble.
-    newest = newest_build(_read_json(os.path.join(new_dir, "versions.json")))
+    # start.js serves html/<newest listed build>.html; a package without it would
+    # pin a build it cannot assemble. "Listed" leaves out the currentAlpha and
+    # currentBeta pointers, which can run one step ahead of the shipped html/
+    # (wa-version 1.5.5267 did) without the package being broken.
+    catalogue = _read_json(os.path.join(new_dir, "versions.json"))
+    newest = newest_listed_build(catalogue) or newest_build(catalogue)
     html = os.path.join(new_dir, "html", f"{newest}.html")
     return os.path.isfile(html) and os.path.getsize(html) > 0
 
@@ -416,6 +420,40 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _https_context():
+    """The SSLContext the catalogue check verifies with.
+
+    urllib's default context reads the CA store at OpenSSL's compiled-in
+    OPENSSLDIR. On a macOS build that directory belongs to the python.org
+    installer of the build machine, so on a Mac without that installer the
+    default context has no roots at all, every check fails with
+    CERTIFICATE_VERIFY_FAILED, and the outcome is logged as "offline" for
+    good. The catalogue then never moves, and the pinned WhatsApp Web build
+    ages until WhatsApp stops serving it (the macOS updater had the same gap,
+    fixed with certifi). Verify through the OS trust store like the rest of
+    WinZapp's HTTPS (tls_trust), else against certifi's list; None only if
+    neither is available, which leaves urllib's default as before.
+    """
+    from core import tls_trust
+
+    context = tls_trust.system_ssl_context()
+    if context is not None:
+        return context
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
+
+
+def _build_opener():
+    context = _https_context()
+    if context is None:
+        return urllib.request.build_opener(_NoRedirect)
+    return urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=context))
+
+
 def default_fetch(url: str, max_bytes: int, deadline: float = LATEST_DEADLINE_SECONDS, *,
                   timeout: float = TIMEOUT_SECONDS, opener=None,
                   clock=time.monotonic) -> bytes:
@@ -428,7 +466,7 @@ def default_fetch(url: str, max_bytes: int, deadline: float = LATEST_DEADLINE_SE
     """
     if urlparse(url).scheme != "https":
         raise ValueError("https only")
-    opener = opener or urllib.request.build_opener(_NoRedirect)
+    opener = opener or _build_opener()
     req = urllib.request.Request(url, headers={
         "Accept": "application/json, application/octet-stream",
         "User-Agent": "WinZapp",

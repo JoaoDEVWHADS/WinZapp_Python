@@ -986,18 +986,12 @@ def link_preview_text(ext: dict, text: str, main_window=None) -> str:
             return text
     if not isinstance(ext, dict):
         return text
-    bits = [
-        part
-        for part in (
-            decode_html_entities(ext.get("title") or "").strip(),
-            decode_html_entities(ext.get("description") or "").strip(),
-        )
-        if part
-    ]
-    if not bits:
-        return text
-    preview = ". ".join(bits)
-    return f"{preview}. {text}" if text else preview
+    from core.link_preview_reading import format_link_preview
+
+    ui = main_window.settings.get("user_interface", {}) if main_window is not None else {}
+    return format_link_preview(
+        ext, text, ui.get("link_preview_position"), ui.get("link_preview_verbosity")
+    )
 
 
 def get_downloads_folder() -> str:
@@ -1057,7 +1051,8 @@ DEFAULT_SETTINGS = {
         "wpp_ws_server": "ws://127.0.0.1",
         "wpp_api_key": "70733f08be1ed195bda1c31b6e135f5ebeb9fb8c6c28530a3a46e4093357b037",
         "wpp_custom_api": False,
-        "wpp_engine": ""
+        "wpp_engine": "",
+        "neonize_port": 0
     },
     "general": {
         "language": "",
@@ -1073,11 +1068,22 @@ DEFAULT_SETTINGS = {
         # "document" (core.attachment_types.PASTED_AUDIO_MODES).
         "pasted_audio_as": "audio",
         "keep_muted_chats_silent_when_open": True,
+        # Someone else's edit of a message: spoken with the window active,
+        # notified with it in the background (core/edit_alerts.py, #824).
+        "announce_edited_messages": False,
+        "notify_edited_messages": False,
+        # A reaction to one of your messages: spoken, played and notified
+        # (core.notification_manager.reaction_notifications_enabled, #922).
+        "notify_reactions": True,
         "discount_archived_from_unread_badge": True,
         "discount_muted_from_unread_badge": True,
         # Settings > Notifications: never show the unread count in the
         # tray tooltip, so the tray shows only the app name.
         "hide_tray_unread_count": False,
+        # Window title: count after ("WinZapp (1)") or before ("1) WinZapp")
+        # the name; unread chats or unread messages (core/unread_badge.py, #919).
+        "window_title_unread_position": "after",
+        "window_title_unread_unit": "chats",
         # Message notifications let through per second when many arrive at
         # once (core.notification_burst).
         "notification_burst_limit": 3,
@@ -1090,10 +1096,26 @@ DEFAULT_SETTINGS = {
         # migration.
         "background_update_downloads": False,
         "update_on_exit": False,
+        # Closing the window keeps WinZapp running in the background (tray).
+        "background_on_close": True,
+        # "background", "exit" or "ask"; "" = not chosen, background_on_close decides.
+        "close_action": "",
+        # Settings > Interface: run without wx.Accessible objects (core/accessible_ab.py).
+        "remove_button_shortcuts": False,
+        # "ask" or "notify" (update_replace.py).
+        "update_ready_action": "ask",
         # Offer every WPPConnect Server release, not only the approved ones
         # (core/wpp_upstream.py). Off: the approved list, as since it existed.
         "wpp_all_updates": False,
         "noise_reduction_enabled": False,
+        # Neural engine at send time reproduces the published behavior; the
+        # basic engine and processing while recording are opt-in
+        # (core/voice_nr_options.py).
+        "voice_nr_engine": "neural",
+        "voice_nr_moment": "send",
+        # What a note the neural engine could not process does: send with the
+        # basic gate (published), or stay pending for a manual resend.
+        "voice_nr_on_failure": "basic",
         # the neural model when installed (False: the common reducer, faster)
         "noise_reduction_neural": True,
         # where the neural model runs: cpu, cuda12, cuda13, coreml (core/cuda_components)
@@ -1121,6 +1143,7 @@ DEFAULT_SETTINGS = {
         "neonize_offer_asked": False,
         "hotkey_first_run_asked": False,
         "autostart": False,
+        "start_hidden": False,
         "show_tray_icon": True,
         "terms_alert_displayed": False,
         "quick_tip_shown": False,
@@ -1129,6 +1152,30 @@ DEFAULT_SETTINGS = {
         # window (main_window/call_hotkeys.py). {"vk": 0, "mod": 0} = removed.
         "call_answer_hotkey": {"vk": 13, "mod": 7},
         "call_end_hotkey": {"vk": 8, "mod": 7},
+        # The virtual buffer's system-wide keys (main_window/virtual_buffer.py):
+        # none is bound until the user picks one in Settings.
+        "virtual_buffer_previous_buffer_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_next_buffer_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_previous_chat_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_next_chat_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_previous_item_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_next_item_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_first_item_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_last_item_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_move_earlier_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_move_later_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_move_to_1_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_move_to_2_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_move_to_3_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_send_message_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_reply_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_open_link_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_start_recording_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_pause_recording_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_play_preview_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_discard_recording_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_send_voice_hotkey": {"vk": 0, "mod": 0},
+        "virtual_buffer_cycle_speech_mode_hotkey": {"vk": 0, "mod": 0},
         "switch_behavior": "single",
         # Master mute (Settings > Geral) for the spoken+sound announcements of
         # sync progress/completion, media downloads and the automatic offline
@@ -1154,7 +1201,9 @@ DEFAULT_SETTINGS = {
         "popup_enabled": True,
         # say who joins or leaves a group call held here (call_participants.py)
         "announce_participant_joined": True,
-        "announce_participant_left": True
+        "announce_participant_left": True,
+        # speak the live captions of a call aloud (call_captions_window.py)
+        "captions_speak": False
     },
     "profile_backup": {
         # Settings > Cópia de segurança: keep no restore point at all
@@ -1173,10 +1222,19 @@ DEFAULT_SETTINGS = {
         "fixed_quick_reactions": False,
         "quick_reaction_slots": list(DEFAULT_QUICK_REACTIONS),
     },
+    # Settings > Interface > Status bar (core/status_bar.py). "items" empty
+    # means the default items in the default order; saving writes the whole list.
+    "status_bar": {
+        "enabled": True,
+        "items": [],
+    },
     "user_interface": {
         "messages_page_size": 200,
         "page_jump_size": 15,
+        "font_scale_percent": 100,
+        "appearance": "light",
         "focus_on_open": "message_field",
+        "tray_restore_focus": "last_focused",
         "message_list_open_position": "unread_or_last",
         "remove_bookmarks_after_use": False,
         "remove_temp_bookmarks_after_use": False,
@@ -1184,6 +1242,20 @@ DEFAULT_SETTINGS = {
         "message_list_mode": "classic",
         "show_listbox_item_count": False,
         "show_typing_row": False,
+        # On: a message that arrives in the open, focused conversation is
+        # read as it lands and adds nothing to the unread separator
+        # (ConversationsPanel._is_read_on_arrival). Off: it accumulates there.
+        "read_on_arrival_when_focused": False,
+        # Message field wraps long lines, so Up/Down move by visual line
+        # instead of by paragraph. Read when the panel is built (restart).
+        "message_field_wrap": False,
+        # Away mode: offline and nothing marked read after this many minutes
+        # without an interaction (core/away_mode.py).
+        "away_enabled": True,
+        "away_minutes": 2,
+        # Off: only the focused window is online. On: online while the person
+        # is at the computer, even with the window in the background.
+        "stay_online_in_background": False,
         "page_up_down_step": 15,
         "self_reference_mode": "eu",
         "self_reference_custom_word": "",
@@ -1191,18 +1263,26 @@ DEFAULT_SETTINGS = {
         "hide_unnamed_sender_numbers": False,
         "mark_unsaved_contacts": True,
         "show_delivery_status_in_chat_list": True,
+        # On: Enter on a community in the chat list opens the Communities panel
+        # with that community and its groups (ConversationNavigation). Off: it
+        # opens the community's own chat, as before.
+        "open_communities_in_panel": True,
         "keep_pinned_chat_order": False,
         "show_channels_in_chat_list": False,
         # What happens to what was typed and not sent when the conversation
         # is left: one draft per conversation, like WhatsApp Web
         # (core/message_drafts.py MODES).
         "message_draft_mode": "per_conversation",
+        # Those drafts also survive a restart, sealed with the install's key.
+        "persist_message_drafts": True,
         "preserve_typed_text_as_attachment_caption": True,
         "bulk_action_shortcuts": True,
         "confirm_mark_all_read": True,
         "confirm_clear_chat": True,
         "confirm_delete_chat": True,
         "confirm_archive_chat": True,
+        # Ask before deleting messages that can only be deleted for me.
+        "confirm_delete_message": True,
         # Ask before F5 / Shift+F5 (MainWindow._confirm_resync()); the
         # confirmations' own "don't show again" boxes clear these.
         "confirm_resync_all": True,
@@ -1232,13 +1312,31 @@ DEFAULT_SETTINGS = {
         # Voice notes play one after the other. Off: each one ends on its own.
         "auto_play_voice_in_sequence": True,
         "auto_focus_next_audio": True,
+        "pause_voice_on_record": True,
         "selected_announcement_position": "end",
         # Where a chat row says how many new messages it has (issue 684):
         # "after" the name, as always, or "before" it (core/chat_row_text.py).
         "unread_count_position": "after",
         "show_yesterday_label": True,
         "show_link_previews": True,
+        # Where the preview is read relative to the message text ("before" or
+        # "after") and how much of it ("brief": title and domain; "detailed":
+        # plus the description) — core/link_preview_reading.py.
+        "link_preview_position": "before",
+        "link_preview_verbosity": "detailed",
         "forwarded_prefix_enabled": False,
+        "reaction_rows_enabled": False,
+        "starred_prefix_enabled": False,
+        # How a message row is ordered and trimmed: "default", "content_first"
+        # or "concise" (ui/conversation_panel/row_reading.py).
+        "message_reading_profile": "default",
+        # Copy format of Copy selected messages (core/message_copy_format.py):
+        # the fields copied, in order, and whether to ask before each copy.
+        "copy_format_fields": ["datetime", "sender", "text"],
+        "copy_format_ask": False,
+        # The message text window (Alt+C) wraps long lines at ~100 characters
+        # (core/wrapped_text.py). Off: only the message's own breaks (#923).
+        "message_viewer_word_wrap": True,
         # How the "also delete the media from your phone" box of the delete
         # confirmations starts. On is WhatsApp Web's own default and what
         # WinZapp did before the box existed, so no migration.
@@ -1293,7 +1391,11 @@ DEFAULT_SETTINGS = {
         # voice back (migrate_echo_cancellation_default() for old installs).
         "echo_cancellation": True,
         # Steady-noise suppression (fans, hiss, hum) on the outgoing microphone.
-        "noise_suppression": False
+        "noise_suppression": False,
+        # DPDFNet neural noise reduction on the outgoing microphone, a separate
+        # choice from the one above (core/call_neural_denoise.py): it needs the
+        # noise reduction model downloaded and uses more processor.
+        "neural_noise_suppression": False
     },
     # Camera choice for video calls, deliberately its own section for the
     # same reason as call_audio_devices above: swap devices per-call without
@@ -1303,7 +1405,21 @@ DEFAULT_SETTINGS = {
     },
     "accessibility": {
         "extended_sr_compat_enabled": True,
-        "sapi_fallback_enabled": True
+        "sapi_fallback_enabled": True,
+        "speak_in_background": False,
+        # Virtual buffer (issue #1037): system-wide keys walk the chat list and
+        # the open chat. Off, none of its keys is registered with Windows.
+        "virtual_buffer_enabled": False,
+        "virtual_buffer_order": ["accounts", "messages"],
+        # Off, no toast is shown while the buffer speaks the messages itself
+        # (the screen reader would read each one twice).
+        "virtual_buffer_show_toasts": False,
+        # core/virtual_buffer_speech.py: all, important or muted.
+        "virtual_buffer_speech_mode": "all",
+        # core/vb_chat_announcement.py: the Previous / Next chat keys read the row as
+        # listed ("list") or the checked parts in order ("custom").
+        "virtual_buffer_chat_announcement": "list",
+        "virtual_buffer_chat_fields": ["name", "unread", "activity"],
     },
     # Local (offline) transcription of voice messages. Every value is a stored
     # "automatic" rather than a blank — see core/transcription/preferences.py,
@@ -1363,6 +1479,8 @@ DEFAULT_SETTINGS = {
         "typing_sound_interval": 3,
         "typing_sound_silence_capture": True,
         "announce_recording": True,
+        # "Pinned messages in this chat: N" when a chat opens (issue #848).
+        "announce_pinned_messages": True,
         # Groups: name everyone typing/recording at once; off = the old
         # one-participant preview, speech and Alt+T.
         "announce_group_multiple_activity": True,
@@ -1375,10 +1493,17 @@ DEFAULT_SETTINGS = {
         "announce_link_previews": True,
         "speak_active_conv_messages": True,
         "speak_other_conv_messages": True,
+        # Reading order of the message-list rows (a list of the five parts).
+        "message_row_order": [],
         "silence_while_recording": False
     },
     "active_sound_pack": "default",
     "sound_events": {},
+    # Settings > Sound events: use the sounds WhatsApp had in 2016 for the
+    # events in core/sound_system.CLASSIC_EVENT_FILES. New key: no migration.
+    "classic_sounds": {
+        "whatsapp_2016": False
+    },
     "alert_tones": {
         "private": "default",
         "private_custom_path": "",
@@ -1408,7 +1533,10 @@ DEFAULT_SETTINGS = {
         "auto_download_media_types": list(AUTO_DOWNLOAD_MEDIA_TYPES),
         "media_max_days": 30,
         "media_max_mb": 100,
-        "probe_video_duration_on_download": False
+        "probe_video_duration_on_download": False,
+        # Off: a temporary message of a group, and its media files, are
+        # deleted here once the group's timer has run out, as on the phone.
+        "retain_group_temporary_messages": False
     },
     # Settings > Advanced (ui/dialogs/advanced_tab.py). INFO is what log.log
     # always recorded (core/log_level.py); 0 is the automatic per-account
@@ -1533,6 +1661,13 @@ def is_phone_like(name: str) -> bool:
     digit_count = sum(1 for c in stripped if c.isdigit())
     return digit_count >= 7 and digit_count >= len(stripped) * 0.7
 
+def has_binary_signature(value) -> bool:
+    """Message text can be a long standalone code. Only filter known file prefixes."""
+    return isinstance(value, str) and value.lstrip().startswith(
+        ("/9j/", "iVBORw0", "R0lGOD", "data:image", "PHN2Zy", "JVBER")
+    )
+
+
 def looks_like_binary_blob(value) -> bool:
     """Return True if value looks like base64 image/thumbnail data, not a name.
 
@@ -1545,8 +1680,7 @@ def looks_like_binary_blob(value) -> bool:
     s = value.strip()
     if not s:
         return False
-    # Common base64 image/data signatures (JPEG, PNG, GIF, SVG, data URIs).
-    if s.startswith(("/9j/", "iVBORw0", "R0lGOD", "data:image", "PHN2Zy", "JVBER")):
+    if has_binary_signature(s):
         return True
     # A long, spaceless string drawn entirely from the base64 alphabet can
     # still be legitimate chat text.  In particular, a long run of letters
@@ -1624,7 +1758,7 @@ def quoted_message_text(quoted) -> str:
         or (quoted.get("extendedTextMessage") or {}).get("text")
         or ""
     )
-    if not isinstance(text, str) or looks_like_binary_blob(text):
+    if not isinstance(text, str) or has_binary_signature(text):
         return ""
     return text
 
@@ -1869,14 +2003,21 @@ def contact_dedup_key(main_window, jid: str) -> str:
     """
     normalize_jid = getattr(main_window, "_normalize_jid", None)
     norm = normalize_jid(jid) if normalize_jid else jid
+    return person_dedup_key(norm, getattr(main_window, "_lid_to_phone", {}) or {})
+
+
+def person_dedup_key(jid: str, lid_to_phone) -> str:
+    """contact_dedup_key() without a window: *jid* already normalized, the
+    @lid bridged through *lid_to_phone*. An @lid with no known number keys by
+    its own digits; a group by its whole JID."""
+    norm = str(jid or "")
     if norm.endswith("@g.us"):
         return norm
     if norm.endswith("@lid"):
-        lid_map = getattr(main_window, "_lid_to_phone", {}) or {}
-        phone = lid_map.get(norm, "")
+        phone = (lid_to_phone or {}).get(norm, "")
         if phone:
             norm = phone
-    local = norm.split("@", 1)[0]
+    local = norm.split("@", 1)[0].split(":", 1)[0]
     # Brazilian mobile 8/9-digit interchangeability: 5511999999999 ↔ 551199999999
     if local.startswith("55") and len(local) == 13 and local[4] == "9":
         local = local[:4] + local[5:]

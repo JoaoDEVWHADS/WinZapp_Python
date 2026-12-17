@@ -5,11 +5,13 @@ the ConversationsPanel instance, so every attribute set in
 ConversationsPanel.__init__/init_UI is available here.
 """
 
+from core.page_size import messages_page_size
 from ui.shortcut_bindings import set_shortcut_label
 import logging
 import threading
 import wx
 from core.conversation_view import ARCHIVED, LOCKED
+from core.group_membership import BLOCK_ADMINS_ONLY, BLOCK_LEFT, send_block_reason
 from ui.conversation_panel.typing_row import message_row_count
 from ui.conversation_panel.chat_list_selection import is_inside
 from main_window.typing_feedback import resume_typing_sound
@@ -51,9 +53,33 @@ class ConversationNavigationMixin:
 
     def on_conversation_selected_by_index(self, index):
         try:
-            self.navigate_to_conversation(self.chats_list[index])
+            chat = self.chats_list[index]
         except Exception:
             return
+        if self._open_community_in_panel(chat):
+            return
+        try:
+            self.navigate_to_conversation(chat)
+        except Exception:
+            return
+
+    def _open_community_in_panel(self, chat) -> bool:
+        """A community opened from the chat list shows its groups in the
+        Communities panel instead of its own chat, unless Settings >
+        Interface > Chats turns that off. True when it went there."""
+        mw = self.main_window
+        if not mw.settings.get("user_interface", {}).get("open_communities_in_panel", True):
+            return False
+        from core.communities import is_community_chat
+        panel = getattr(mw, "communities_panel", None)
+        known = [community.jid for community in getattr(panel, "_communities", None) or ()]
+        if not is_community_chat(chat, known):
+            return False
+        jid = chat.get("remoteJid") or chat.get("id")
+        if isinstance(jid, dict):
+            jid = jid.get("_serialized")
+        from main_window.content_panels import show_communities
+        return show_communities(mw, select=jid) is not None
 
     def _stop_typing_for_current_conversation(self):
         """Stop typing/recording status for the currently open conversation, if active."""
@@ -88,9 +114,53 @@ class ConversationNavigationMixin:
         if jid.endswith("@newsletter") and not self._channel_admin(jid):
             return i18n.t("channel_read_only")
         is_group = jid.endswith("@g.us")
-        if is_group and self.main_window._is_group_send_restricted(conversation):
+        reason = self._send_block_reason(jid, conversation)
+        if reason == BLOCK_LEFT:
+            return i18n.t("group_send_blocked_left")
+        if reason == BLOCK_ADMINS_ONLY:
             return i18n.t("group_admins_only")
         return f"{i18n.t('type_message_group') if is_group else i18n.t('type_message')} {name}"
+
+    def _send_block_reason(self, jid: str, conversation: dict):
+        """Why a group takes nothing from this user (core/group_membership):
+        they left it, or only admins may send. None for everything else."""
+        if not jid.endswith("@g.us"):
+            return None
+        window = self.main_window
+        return send_block_reason(
+            window._is_group_left(jid), window._is_group_send_restricted(conversation))
+
+    def _set_send_notice(self, reason) -> None:
+        """Show the reason a chat takes no message as the focusable label and
+        hide the message field, or put the field back. The field is hidden,
+        not made read-only: a read-only edit box is still announced as an edit
+        box and the notice is not something to type into."""
+        self._send_block = reason
+        self.message_label.set_notice_active(bool(reason))
+        if reason:
+            self.message_field.Disable()
+            self.message_field.Hide()
+        else:
+            self.message_field.Show()
+            self.message_field.Enable()
+
+    def _refuse_when_send_blocked(self) -> bool:
+        """True (and says why) when the open chat takes no message from this
+        user: nothing that would write into it (a reply, a quote) may start."""
+        if not getattr(self, "_send_block", None):
+            return False
+        conversation = self.conversation or {}
+        self.main_window.output(self._message_label_text(
+            conversation.get("remoteJid", ""), conversation, self.conversation_name))
+        return True
+
+    def _focus_composer(self) -> None:
+        """Focus where the user writes: the message field, or the notice that
+        says why they cannot."""
+        if getattr(self, "_send_block", None):
+            self.message_label.SetFocus()
+        else:
+            self.message_field.SetFocus()
 
     def _apply_composer_permissions(self, jid: str, conversation: dict):
         """Enable/disable the composer controls according to what *jid* allows.
@@ -106,10 +176,8 @@ class ConversationNavigationMixin:
         """
         channel_admin = jid.endswith("@newsletter") and self._channel_admin(jid)
         is_channel = jid.endswith("@newsletter") and not channel_admin
-        admins_only_group = (
-            jid.endswith("@g.us")
-            and self.main_window._is_group_send_restricted(conversation)
-        )
+        block = None if is_channel else self._send_block_reason(jid, conversation)
+        self._set_send_notice(block)
         if is_channel:
             self.message_field.Enable()
             self.message_field.SetEditable(True)
@@ -120,17 +188,14 @@ class ConversationNavigationMixin:
                 self._record_voice_system_btn.Disable()
             self._add_attachment_btn.Disable()
             self._emoji_btn.Disable()
-        elif admins_only_group:
-            # Keep the field enabled/focusable (unlike the channel case
-            # above) so it stays reachable via Tab/the Alt+D accelerator and
-            # NVDA can announce its read-only state — only actual editing is
-            # blocked. Sending/attaching/recording would just be rejected by
-            # WhatsApp Web anyway, so those stay disabled like the channel case.
-            # Disable() here instead of SetEditable(False) drops the field out
-            # of the tab order entirely, which leaves a screen-reader user in
-            # a group they cannot post in with nothing announcing why.
-            self.message_field.Enable()
-            self.message_field.SetEditable(False)
+        elif block:
+            # The field is hidden and the label, focusable while it carries a
+            # notice (send_notice.SendNotice), says why: reachable by Tab and
+            # the Alt+D accelerator, read as text and not as an edit box.
+            # Disable() on the field alone would drop the reason from the tab
+            # order and leave a screen-reader user in a chat they cannot post
+            # in with nothing announcing why. Sending/attaching/recording would
+            # just be refused by WhatsApp, so those stay disabled.
             self.send_message_btn.Disable()
             self.record_voice_message_btn.Disable()
             if hasattr(self, "_record_voice_system_btn"):
@@ -161,7 +226,8 @@ class ConversationNavigationMixin:
             return
 
         conversation = self.main_window.chats.get(jid) or self.conversation
-        was_editable = self.message_field.IsEditable()
+        was_blocked = getattr(self, "_send_block", None)
+        field_had_focus = self.message_field.HasFocus()
         self._apply_composer_permissions(jid, conversation)
         # Deliberately not re-syncing the call button here: whether a chat can
         # be called depends only on its JID kind, which cannot change while the
@@ -171,10 +237,16 @@ class ConversationNavigationMixin:
             self._message_label_text(jid, conversation, self.conversation_name)
         )
         self.conversation_panel.Layout()
-        if was_editable and not self.message_field.IsEditable():
-            self.main_window.output(self.main_window.i18n.t(
-                "group_send_restricted_now" if transition else "group_send_restricted"
-            ))
+        reason = getattr(self, "_send_block", None)
+        if reason and not was_blocked:
+            # One message, the notice itself: with the focus on the field it
+            # moves there and the screen reader reads the notice; elsewhere
+            # it is said once. Opening a chat says nothing (``transition`` is
+            # False): the notice is what the focus lands on.
+            if field_had_focus:
+                self.message_label.SetFocus()
+            elif transition:
+                self.main_window.output(self.message_label.GetLabel())
 
     def update_conversation_name(self, jid: str, new_name: str):
         """Apply a group rename to the conversation currently on screen.
@@ -206,7 +278,7 @@ class ConversationNavigationMixin:
         _conv_jid = conversation.get("remoteJid", "")
         if not _conv_jid:
             return
-        configured_limit = int(self.main_window.settings.get("user_interface", {}).get("messages_page_size", 200))
+        configured_limit = messages_page_size(self.main_window.settings)
         unread_count = int(conversation.get("unreadCount") or 0)
         limit = db_fetch_limit(configured_limit, unread_count)
         # Far enough back to still hold the message "continue where you left
@@ -250,7 +322,7 @@ class ConversationNavigationMixin:
         would have selected. With "continue where you left off"
         (reading_position.py), the message row the list is already on."""
         if self._open_focus_target() == "message_field":
-            self.message_field.SetFocus()
+            self._focus_composer()
             return
         count = message_row_count(self)
         if count > 0:
@@ -273,6 +345,8 @@ class ConversationNavigationMixin:
                                  take_focus=True):
         """Open `conversation`. `origin` is the panel it belongs to (MAIN,
         ARCHIVED or LOCKED); left out, it follows resolve_origin()."""
+        # Whatever the virtual buffer's chat keys had chosen is overtaken.
+        getattr(self.main_window, "_virtual_buffer_forget_pending", lambda: None)()
         self._begin_conversation_visit(conversation, origin)
         if self.conversation is not None and self.conversation.get("remoteJid") == conversation.get("remoteJid"):
             self.conversation = conversation
@@ -316,6 +390,7 @@ class ConversationNavigationMixin:
         if hasattr(self, "close_ai_media"):
             self.close_ai_media()
         self._cancel_active_recording()
+        self._cancel_dictation()
         # Leaving the conversation invalidates any pending auto-chain timers —
         # they captured a target_msg from THIS conversation's list and would
         # otherwise start stale audio (possibly in the wrong chat) later.
@@ -390,6 +465,7 @@ class ConversationNavigationMixin:
         records.extend(row for row in pending_rows if row.get("_local_id") not in known_local_ids)
 
         _conv_jid = conversation.get("remoteJid", "")
+        switching_chat = bool(self._last_open_jid and self._last_open_jid != _conv_jid)
         self._last_open_jid = _conv_jid
         self.conversation_name = self.main_window.chat_display_name(conversation)
         jid      = conversation.get("remoteJid", "")
@@ -451,7 +527,7 @@ class ConversationNavigationMixin:
             ).start()
         self._clear_chat_search_on_open()
         try:
-            self.populate_messages()
+            self.populate_messages(switching_chat=switching_chat)
         finally:
             self._disarm_reading_resume()
         self._sync_pending_document_gauge()
@@ -492,9 +568,9 @@ class ConversationNavigationMixin:
 
         def _do_focus_message_field():
             try:
-                self.message_field.SetFocus()
+                self._focus_composer()
                 logging.info(
-                    "[navigate_to_conversation] message_field.SetFocus() ran, "
+                    "[navigate_to_conversation] composer focus ran, "
                     "FindFocus()=%r message_field=%r",
                     wx.Window.FindFocus(), self.message_field,
                 )
@@ -578,6 +654,7 @@ class ConversationNavigationMixin:
     def _on_search_field_key_down(self, event):
         """Down arrow in the search field moves focus to the first conversation."""
         if event.GetKeyCode() == wx.WXK_DOWN:
+            self._search_debouncer.flush()
             lst = self.conversations_list
             if lst.GetItemCount() > 0:
                 lst.SetFocus()
@@ -624,6 +701,9 @@ class ConversationNavigationMixin:
             self.close_ai_media()
         self._stop_typing_for_current_conversation()
         self._cancel_active_recording()
+        cancel_dictation = getattr(self, "_cancel_dictation", None)
+        if cancel_dictation is not None:
+            cancel_dictation()
         summary_button = getattr(self, "_summary_btn", None)
         if summary_button is not None:
             summary_button.Hide()

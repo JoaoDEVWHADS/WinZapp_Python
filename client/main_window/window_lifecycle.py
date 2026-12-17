@@ -13,11 +13,35 @@ import threading
 import time
 import wx
 from main_window.typing_feedback import stop_typing_sound
+from main_window.close_action import ask_close_action, close_decision, resolve_close_action
 from core.api_client import api_post
+from core.away_mode import away_enabled, away_from_computer, away_minutes, stay_online_enabled
+from core.system_idle import system_idle_seconds
 from core.online_presence_diagnostics import PresenceDiagnostics, diagnostic_headers, record_write
 from main_window.presence_visibility import refresh_missing_presence
 if sys.platform == "win32":
     from core.tray_manager import TrayIcon
+
+
+def clear_open_conversation_toast(window) -> None:
+    """Take the open conversation's toast out of the notification area.
+
+    A message that arrives while the window is in the background, in the chat
+    that is already open, shows a toast; coming back to the window never opens
+    that chat again, so nothing removed it (issue #921). Only the banner goes:
+    nothing is marked as read here.
+    """
+    try:
+        from core.conversation_view import conversation_in_view
+        panel = getattr(window, "conversations_panel", None)
+        manager = getattr(window, "notification_manager", None)
+        if manager is None or not conversation_in_view(panel):
+            return
+        jid = (panel.conversation or {}).get("remoteJid", "")
+        if jid:
+            manager.clear_for_chat(jid)
+    except Exception:
+        logging.exception("[notify] clearing the open chat's toast failed")
 
 
 def _arm_hard_exit(seconds: float, reason: str, audit=None) -> threading.Timer:
@@ -74,6 +98,17 @@ class WindowLifecycleMixin:
         # Read by _window_can_ask() from the poll thread, which cannot ask wx.
         self._main_window_active = active
         self._set_bookmark_zero_hotkey(active)
+        if active:
+            # A key changed in another account answers here from the moment
+            # this window comes forward, not from its next save.
+            self._pull_shared_shortcuts()
+            # The chat keys were used from another program (issue #1214):
+            # open the chosen chat now, not after the presence debounce, or
+            # NVDA reads the chat list wx restores focus to and then jumps.
+            # CallAfter so it runs after wx's own focus restore.
+            open_chosen = getattr(self, "_virtual_buffer_open_on_activation", None)
+            if open_chosen is not None:
+                wx.CallAfter(open_chosen)
         # A language another account chose while this window was the active
         # one waited for this: switching it with focus here would have NVDA
         # read the focused control again (_apply_pending_language_switch()).
@@ -120,6 +155,8 @@ class WindowLifecycleMixin:
         """Actually send the presence update after `_on_window_activate`'s debounce settles."""
         if active:
             self._last_activation_time = time.time()
+            clear_open_conversation_toast(self)
+            getattr(self, "_away_interaction", lambda: None)()  # coming back to the window is being present
             # The Accounts menu is built once at startup from a registry
             # snapshot and shows only 'paired' accounts. If another account's
             # process paired / changed state after this menu was built (or its
@@ -152,6 +189,15 @@ class WindowLifecycleMixin:
             self._online_presence_diagnostics = PresenceDiagnostics()
         inspect_window = (connected and not getattr(self, "background_mode", False)
                           and not getattr(self, "_window_hidden", False))
+        ui_settings = (getattr(self, "settings", None) or {}).get("user_interface", {})
+        stay_online = stay_online_enabled(ui_settings)
+        away = getattr(self, "is_user_away", lambda: False)()
+        if stay_online:
+            away = away_from_computer(
+                enabled=away_enabled(ui_settings), minutes=away_minutes(ui_settings),
+                busy=self._away_busy() if hasattr(self, "_away_busy") else False,
+                idle_seconds=system_idle_seconds(), winzapp_away=away,
+            )
         decision = self._online_presence_diagnostics.decide(
             connected=bool(connected), token=bool(getattr(self, "token", None)),
             shutdown=bool(getattr(self, "_shutting_down", False)),
@@ -160,6 +206,7 @@ class WindowLifecycleMixin:
             shown=bool(self.IsShown()) if inspect_window else None,
             iconized=bool(self.IsIconized()) if inspect_window else None,
             active=bool(self.IsActive()) if inspect_window else None,
+            away=away, stay_online=stay_online,
         )
         if not connected:
             self._presence_timer.Stop()
@@ -253,19 +300,30 @@ class WindowLifecycleMixin:
     def _on_close(self, event):
         """
         Intercept the window-close button.
-        If the tray icon is active, hide the window instead of exiting.
+        What happens follows the close_action setting (close_action.py):
+        hide to the tray (the default), exit, or ask. Without a tray icon the
+        window always exits.
 
         Uses Win32 ShowWindow(SW_HIDE) directly so that the window is
         physically hidden even when wx's internal IsShown() state has drifted
         out of sync (e.g. after another process showed the window via Win32
         without going through wx's Show() path).
         """
+        decision = close_decision(
+            resolve_close_action(self.settings.get("general", {})),
+            self.tray_icon is not None)
+        if decision == "ask":
+            decision = ask_close_action(self) if event.CanVeto() else "exit"
+            if decision == "cancel":
+                event.Veto()
+                return
+        self._remember_focus_before_hide()
         stop_typing_sound(self)
         self.lock_chat_vault(silent=True, show_conversations=False)
         cp = getattr(self, "conversations_panel", None)
         if cp is not None and hasattr(cp, "close_ai_media"):
             cp.close_ai_media()
-        if self.tray_icon is not None:
+        if decision == "hide":
             try:
                 import ctypes
                 ctypes.windll.user32.ShowWindow(self.GetHandle(), 0)  # SW_HIDE = 0
@@ -296,6 +354,7 @@ class WindowLifecycleMixin:
         """
         if getattr(self, "tray_icon", None) is None:
             return
+        self._remember_focus_before_hide()
         stop_typing_sound(self)
         self.lock_chat_vault(silent=True, show_conversations=False)
         cp = getattr(self, "conversations_panel", None)
@@ -337,9 +396,9 @@ class WindowLifecycleMixin:
             logging.info("[hotkey] window in front — hiding to the tray")
             self.hide_to_tray()
             return
-        self.restore_window()
+        self.restore_window(from_global_shortcut=True)
 
-    def restore_window(self):
+    def restore_window(self, from_global_shortcut=False):
         """Bring the WinZapp window to the foreground.
 
         Uses Win32 ShowWindow + SetForegroundWindow directly to avoid wx
@@ -412,8 +471,59 @@ class WindowLifecycleMixin:
         # hide/restore (and especially repeated account switches) the frame can
         # come forward with focus sitting on the bare window, so arrow-key
         # navigation has nothing to act on until the user Tabs into a control.
-        # Land focus on the conversation list so the keyboard works immediately.
-        wx.CallAfter(self._focus_primary_control)
+        # Land focus on the open chat (focus setting) or the panel's list.
+        # A chat the virtual buffer's chat keys chose is opened, and focused,
+        # by the activation hook; checked here because that queued open clears
+        # the choice before any CallAfter of ours could see it.
+        if getattr(self, "_virtual_buffer_return_jid", None):
+            return
+        wx.CallAfter(self._focus_after_restore, from_global_shortcut)
+
+    def _remember_focus_before_hide(self):
+        """The control that has focus as the window goes to the tray, for the
+        global shortcut's "last focused control" restore."""
+        try:
+            self._focus_before_hide = wx.Window.FindFocus()
+        except Exception:
+            self._focus_before_hide = None
+
+    def _focus_last_control(self):
+        """Give focus back to the control remembered when the window was
+        hidden; False when it is gone or not on screen."""
+        control = getattr(self, "_focus_before_hide", None)
+        self._focus_before_hide = None
+        try:
+            if control is None or not control.IsShownOnScreen() or not control.IsEnabled():
+                return False
+            control.SetFocus()
+            return True
+        except Exception:  # a destroyed wx object raises RuntimeError
+            return False
+
+    def _focus_after_restore(self, from_global_shortcut=False):
+        """Where a restore from the tray puts focus. By the global shortcut,
+        Settings > Interface decides: the control focused before hiding, or
+        always the list of chats (core/tray_restore_focus.py). Otherwise a chat
+        open on screen gets the "focus on open" setting, as choosing it in the
+        list does; else the panel's own list."""
+        from core import tray_restore_focus
+        settings = getattr(self, "settings", None)
+        if tray_restore_focus.wants_chat_list(settings, from_global_shortcut):
+            self._focus_primary_control()
+            return
+        if (tray_restore_focus.wants_last_focused(settings, from_global_shortcut)
+                and self._focus_last_control()):
+            return
+        panel = getattr(self, "conversations_panel", None)
+        try:
+            chat_on_screen = (panel is not None and panel.conversation is not None
+                              and panel.conversation_panel.IsShownOnScreen())
+        except Exception:
+            chat_on_screen = False
+        if chat_on_screen:
+            panel._focus_already_open_conversation()
+            return
+        self._focus_primary_control()
 
     def _focus_primary_control(self):
         """Move keyboard focus to the primary navigable list of whichever
@@ -454,7 +564,7 @@ class WindowLifecycleMixin:
             if calls_lst is not None and calls_lst.IsShownOnScreen():
                 calls_lst.SetFocus()
                 return
-            for name in ("communities_panel", "channels_panel"):
+            for name in ("contacts_panel", "communities_panel", "channels_panel"):
                 side = getattr(self, name, None)
                 side_lst = getattr(side, "_list", None) if side else None
                 if side_lst is not None and side_lst.IsShownOnScreen():
@@ -521,6 +631,12 @@ class WindowLifecycleMixin:
         cp = getattr(self, "conversations_panel", None)
         if cp is not None and hasattr(cp, "close_ai_media"):
             cp.close_ai_media()
+        # Let any live incremental noise-reduction session cancel itself and
+        # clean its own spool while the teardown runs; the drain threads are
+        # daemonic and end with the process regardless.
+        controller = getattr(self, "_incremental_controller", None)
+        if controller is not None:
+            controller.shutdown()
         try:
             self.Hide()
         except Exception:
@@ -597,6 +713,7 @@ class WindowLifecycleMixin:
         if cp is not None and hasattr(cp, "close_ai_media"):
             wx.CallAfter(cp.close_ai_media)
         try:
+            getattr(self, "_stop_away", lambda: None)()
             # Stop the presence keep-alive timer before tearing down
             if hasattr(self, "_presence_timer") and self._presence_timer.IsRunning():
                 self._presence_timer.Stop()
@@ -612,6 +729,10 @@ class WindowLifecycleMixin:
             release_call_keys = getattr(self, "_release_call_hotkeys", None)
             if release_call_keys is not None:
                 release_call_keys()
+            release_buffer_keys = getattr(self, "_release_virtual_buffer_hotkeys", None)
+            if release_buffer_keys is not None:
+                release_buffer_keys()
+            self._stop_default_output_follow()
             for identity in list(getattr(self, "_incoming_call_watchdogs", {})):
                 self._cancel_incoming_call_watchdog(identity)
             for identity in list(getattr(self, "_incoming_call_dialogs", {})):
@@ -658,8 +779,20 @@ class WindowLifecycleMixin:
                 noise_worker_host.stop_for_exit()
             except Exception:
                 logging.warning("[shutdown] stopping the noise reducer failed", exc_info=True)
+            # The settings first: settings.json is written now and the shared
+            # file meanwhile, not after the seconds the Node stop takes.
+            try:
+                self._write_pending_settings_file()
+            except Exception:
+                logging.exception("[shutdown] writing the pending settings failed")
             self._stop_wpp_server()
             self._flush_pending_debounced_saves()
+            flush_drafts = getattr(cp, "flush_message_drafts", None)
+            if callable(flush_drafts):
+                try:
+                    flush_drafts()
+                except Exception as exc:
+                    logging.warning("[shutdown] saving drafts failed: %s", type(exc).__name__)
             if hasattr(self, "db") and self.db is not None:
                 try:
                     self.db.close()
@@ -699,20 +832,44 @@ class WindowLifecycleMixin:
             if pending_chat_save:
                 self._save_timer.cancel()
                 self._save_timer = None
-            pending_settings_save = getattr(self, "_settings_save_timer", None) is not None
-            if pending_settings_save:
-                self._settings_save_timer.cancel()
-                self._settings_save_timer = None
         if pending_chat_save:
             try:
                 self._do_save()
             except Exception:
                 logging.exception("[_flush_pending_debounced_saves] _do_save() failed")
-        if pending_settings_save:
+        self._flush_pending_settings_save()
+
+    def _flush_pending_settings_save(self):
+        """The settings half of the flush: settings.json, then whatever
+        global/app.json is still owed, both finished on this thread. Touches no
+        database, so it is also safe while another path owns the teardown."""
+        self._settings_flushing = True
+        self._settings_flush_thread = threading.get_ident()
+        try:
+            self._write_pending_settings_file()
+            self._flush_global_settings()
+        except Exception:
+            logging.exception("[_flush_pending_settings_save] failed")
+        finally:
+            self._settings_flushing = False
+            self._settings_flush_thread = None
+
+    def _write_pending_settings_file(self):
+        with self._save_timer_lock:
+            pending = getattr(self, "_settings_save_timer", None) is not None
+            if pending:
+                self._settings_save_timer.cancel()
+                self._settings_save_timer = None
+        # Also when the last save failed, and while one is being written on
+        # another thread: os._exit() would kill it, and save_settings() waits
+        # for it on the lock.
+        lock = getattr(self, "_save_lock", None)
+        if (pending or getattr(self, "_settings_unsaved", False)
+                or (lock is not None and lock.locked())):
             try:
-                self.save_settings()
+                self.save_settings(durable=True)
             except Exception:
-                logging.exception("[_flush_pending_debounced_saves] save_settings() failed")
+                logging.exception("[_write_pending_settings_file] save_settings() failed")
 
     def _terminate_process(self):
         """Terminal exit — never returns.

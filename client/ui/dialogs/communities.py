@@ -22,6 +22,7 @@ from ui.dialogs.background_work import BackgroundWork
 from ui.dialogs.community_admin import CommunityAdminActions
 from ui.dialogs.group_join_dialog import open_group_chat
 from ui.panel_labels import TranslatedLabels
+from core.type_ahead_controls import TypeAheadListBox
 
 
 def open_communities(owner, event=None):
@@ -65,6 +66,19 @@ def subgroup_label(group, i18n):
     return i18n.t(key).format(label=label)
 
 
+def _mark_groups_not_joined(main_window, communities):
+    """A group of a community the account is not in takes no message either
+    (core/group_membership): its chat, if one is still listed, shows the
+    notice."""
+    mark = getattr(main_window, "_set_group_left", None)
+    if mark is None:
+        return
+    for community in communities:
+        for group in community.subgroups:
+            if not group.joined:
+                mark(group.jid, True)
+
+
 class CommunitiesPanel(TranslatedLabels, CommunityAdminActions, BackgroundWork, wx.Panel):
     def __init__(self, main_window, parent):
         self._init_background(main_window)
@@ -76,13 +90,16 @@ class CommunitiesPanel(TranslatedLabels, CommunityAdminActions, BackgroundWork, 
         # and the communities whose other groups were already asked for.
         self._filter = SUBGROUP_FILTERS[0]
         self._refreshed = set()
+        # A community opened from the chat list: selected, with the focus on
+        # its groups, once the list holds it (on_show / _show).
+        self._pending_select = ""
         super().__init__(parent)
         sizer = wx.BoxSizer(wx.VERTICAL)
 
         def labelled(key, make, proportion):
             return self._keep_labelled(add_labelled(self, sizer, i18n.t(key), make, proportion), key)
 
-        self._list = labelled("communities_list", lambda: wx.ListBox(self, style=wx.LB_SINGLE), 2)
+        self._list = labelled("communities_list", lambda: TypeAheadListBox(self, style=wx.LB_SINGLE), 2)
         self._list.Bind(wx.EVT_LISTBOX, self._on_select)
         # Straight after the list in the Tab order: the quick way into a
         # community is its group with the newest message. Enter on the list
@@ -102,7 +119,7 @@ class CommunitiesPanel(TranslatedLabels, CommunityAdminActions, BackgroundWork, 
                                               "communities_filter_not_joined"))
         self._filter_radio.Bind(wx.EVT_RADIOBOX, self._on_filter)
         sizer.Add(self._filter_radio, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
-        self._groups = labelled("communities_groups_list", lambda: wx.ListBox(self, style=wx.LB_SINGLE), 2)
+        self._groups = labelled("communities_groups_list", lambda: TypeAheadListBox(self, style=wx.LB_SINGLE), 2)
         self._groups.Bind(wx.EVT_LISTBOX, lambda event: self._update_buttons())
         self._groups.Bind(wx.EVT_LISTBOX_DCLICK, self._on_open)
         self._details = labelled("communities_details", lambda: wx.TextCtrl(
@@ -138,14 +155,38 @@ class CommunitiesPanel(TranslatedLabels, CommunityAdminActions, BackgroundWork, 
 
     # ── shown and translated ──────────────────────────────────────────────
 
-    def on_show(self):
+    def on_show(self, select=""):
         """Alt+8 / the navigation list: the list gets the focus and the
         communities are read again; their count is said the first time, or
-        after the account's connection changed (a new pairing)."""
+        after the account's connection changed (a new pairing).
+
+        *select*: a community opened from the chat list. It is selected and
+        the focus goes to its groups — at once when the list already holds
+        it, otherwise when the reload brings it."""
         if self._renew_connection():
             self._loaded, self._refreshed = False, set()
+        self._pending_select = select or ""
+        # Focus once: a community already in the list takes it to its groups
+        # straight away (two moves would be announced twice).
+        if self._pending_select and self._apply_pending_select():
+            self._reload(quiet=True)
+            return
         self._list.SetFocus()
-        self._reload(quiet=self._loaded)
+        self._reload(quiet=self._loaded or bool(self._pending_select))
+
+    def _apply_pending_select(self):
+        """Select the community asked for and focus its groups (its list when
+        it has none shown). True when the list held it."""
+        jid = self._pending_select
+        index = next((position for position, community in enumerate(self._communities)
+                      if community.jid == jid), -1)
+        if not jid or index < 0:
+            return False
+        self._pending_select = ""
+        self._list.SetSelection(index)
+        self._show_selected("")
+        (self._groups if self._groups.GetCount() else self._list).SetFocus()
+        return True
 
     def refresh_labels(self):
         """MainWindow switched language: every label, and the rows."""
@@ -215,7 +256,10 @@ class CommunitiesPanel(TranslatedLabels, CommunityAdminActions, BackgroundWork, 
     # ── reading ───────────────────────────────────────────────────────────
 
     def _reload(self, event=None, quiet=False):
-        if self._busy or not self._current():
+        if self._busy:
+            return  # the reading in flight also settles _pending_select
+        if not self._current():
+            self._pending_select = ""
             return
         self._set_busy(True)
         self._status.SetLabel(self._i18n.t("loading"))
@@ -225,12 +269,22 @@ class CommunitiesPanel(TranslatedLabels, CommunityAdminActions, BackgroundWork, 
 
     def _finish_reload(self, communities, quiet=False):
         self._set_busy(False)
+        # A community asked for from the chat list is settled by this reading,
+        # whatever it brings: left pending, a later Refresh would jump to it.
+        pending, self._pending_select = getattr(self, "_pending_select", ""), ""
         if communities is None or not self._current():
             logging.warning("[communities] read_failed")
             self._announce_if_shown(self._i18n.t("communities_unavailable"))
             return
         self._loaded = True
         self._show(communities)
+        if pending:
+            self._pending_select = pending
+            if not self._apply_pending_select():
+                # Not a community this account still has: say what the list
+                # holds rather than leave the user on another one in silence.
+                self._pending_select = ""
+                quiet = False
         text = (self._i18n.t("communities_count").format(count=len(communities))
                 if communities else self._i18n.t("communities_empty"))
         if quiet:       # shown again: the list is what it was, said only on screen
@@ -246,6 +300,7 @@ class CommunitiesPanel(TranslatedLabels, CommunityAdminActions, BackgroundWork, 
         communities = sorted(communities, key=lambda community: (
             (community.name or i18n.t("communities_unnamed")).casefold(), community.jid))
         self._communities = communities
+        _mark_groups_not_joined(self._mw, communities)
         index = next((position for position, community in enumerate(communities)
                       if kept is not None and community.jid == kept.jid), 0)
         self._list.Freeze()
@@ -381,6 +436,9 @@ class CommunitiesPanel(TranslatedLabels, CommunityAdminActions, BackgroundWork, 
             self._announce(self._i18n.t(_JOIN_REFUSALS.get(value, fallback)))
             return
         if value == JOINED:
+            mark = getattr(self._mw, "_set_group_left", None)
+            if mark is not None:
+                mark(group.jid, False)
             self._announce(self._i18n.t("communities_joined"))
             self._open_group(dataclasses.replace(group, joined=True, requested=False))
             return

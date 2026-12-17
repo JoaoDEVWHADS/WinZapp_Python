@@ -36,6 +36,9 @@ class ShortcutsMixin:
         self.ID_COMMUNITIES      = wx.NewIdRef()
         self.ID_CHANNELS         = wx.NewIdRef()
         self.ID_STARRED          = wx.NewIdRef()
+        self.ID_FONT_BIGGER      = wx.NewIdRef()
+        self.ID_FONT_SMALLER     = wx.NewIdRef()
+        self.ID_FONT_RESET       = wx.NewIdRef()
 
         # navigation_panel's "&Navegação principal" label mnemonic is meant
         # to redirect Alt+N to nav_list, but that native StaticText-mnemonic
@@ -79,6 +82,12 @@ class ShortcutsMixin:
             (wx.ACCEL_ALT,    ord('9'),    self.ID_CHANNELS),
             # and the starred messages of every chat (issue #708)
             (wx.ACCEL_ALT,    ord('0'),    self.ID_STARRED),
+            # Font size for low vision (main_window/font_scale.py): Ctrl+= and
+            # Ctrl++ (the same key with Shift) grow it, Ctrl+- shrinks it.
+            (wx.ACCEL_CTRL,   ord('='),    self.ID_FONT_BIGGER),
+            (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('='), self.ID_FONT_BIGGER),
+            (wx.ACCEL_CTRL,   ord('-'),    self.ID_FONT_SMALLER),
+            (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('Z'), self.ID_FONT_RESET),
         ])
         self.SetAcceleratorTable(accel_tbl)
         self.Bind(wx.EVT_MENU, self.on_alt_1,       id=self.ID_ALT_1)
@@ -99,6 +108,9 @@ class ShortcutsMixin:
         self.Bind(wx.EVT_MENU, self._on_global_communities, id=self.ID_COMMUNITIES)
         self.Bind(wx.EVT_MENU, self._on_global_channels, id=self.ID_CHANNELS)
         self.Bind(wx.EVT_MENU, self._on_global_starred, id=self.ID_STARRED)
+        self.Bind(wx.EVT_MENU, self._on_font_bigger, id=self.ID_FONT_BIGGER)
+        self.Bind(wx.EVT_MENU, self._on_font_smaller, id=self.ID_FONT_SMALLER)
+        self.Bind(wx.EVT_MENU, self._on_font_reset, id=self.ID_FONT_RESET)
         from ui.shortcut_bindings import refresh_mnemonics
         refresh_mnemonics(self)
 
@@ -264,7 +276,7 @@ class ShortcutsMixin:
             self.status_panel.refresh_labels()
         if hasattr(self, "calls_panel"):
             self.calls_panel.refresh_labels()
-        for name in ("communities_panel", "channels_panel"):
+        for name in ("contacts_panel", "communities_panel", "channels_panel"):
             panel = getattr(self, name, None)
             if panel is not None:
                 panel.refresh_labels()
@@ -357,6 +369,12 @@ class ShortcutsMixin:
         self.show_locked_chats_panel()
 
     def output(self, text, interrupt=False):
+        # A virtual buffer key is pressed from another program: what the
+        # reused code says in answer (a refusal, "no chat open") must be
+        # heard there too, as the buffer's own speech is.
+        if getattr(self, "_virtual_buffer_answering", False):
+            self.speak_output.output(text, interrupt=interrupt, even_in_background=True)
+            return
         self.speak_output.output(text, interrupt=interrupt)
 
     def _voice_recording_silence_active(self):
@@ -368,7 +386,12 @@ class ShortcutsMixin:
         if not self.settings.get("speech_content", {}).get("silence_while_recording", False):
             return False
         cp = getattr(self, "conversations_panel", None)
+        if cp is not None and getattr(cp, "_dictation_listening", False):
+            # The microphone is open for a dictation: a voice would be heard by it.
+            return True
         # Mixed capture intentionally includes screen-reader speech and must
         # also announce device failures while the partial take stays open.
+        # Paused, the microphone keeps no frames: speech cannot end up in it.
         return bool(cp is not None and getattr(cp, "_is_recording", False)
+                    and not getattr(cp, "_recording_paused", False)
                     and not getattr(cp, "_recording_system_audio", False))

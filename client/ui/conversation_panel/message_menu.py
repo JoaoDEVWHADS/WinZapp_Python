@@ -13,10 +13,14 @@ import pyperclip
 import tempfile
 import threading
 import wx
+from core.menu_binds import releases_menu_binds
+from core.message_labels import message_label
+from core.pix_key import is_pix_key_message
 from ui.conversation_panel.channel_conversation import refuse_in_channel
 from core.quote_recovery import RECOVERED_FROM_QUOTE
 from core.message_resend import resend_request
 from core.message_translation import message_text
+from core.voice_translation import is_translatable_voice
 from core.reply_failure import is_missing_quote_failure
 from ui.conversation_panel.media_paths import (
     _SAVEABLE_MESSAGE_TYPES,
@@ -42,7 +46,9 @@ from core.transcription import (
 from core.wrapped_text import (
     original_range,
     selection_offsets,
-    word_wrap,
+    message_viewer_wraps,
+    switch_wrap,
+    viewer_text,
 )
 
 
@@ -65,12 +71,29 @@ class MessageMenuMixin:
     to quoted, text popup.
     """
 
+    @releases_menu_binds
     def on_messages_context_menu(self, event):
-        index = self.messages_list.GetFirstSelected()
-        if index < 0 or index >= len(self._sorted_messages):
+        menu = self._message_context_menu(self.messages_list.GetFirstSelected())
+        if menu is None:
             return
+        self.PopupMenu(menu)
+        menu.Destroy()
+
+    def _message_context_menu(self, index, leave=None):
+        """The context menu of the message at *index*, or None (no message
+        there, or the unread separator). The caller pops it up and destroys it.
+
+        *leave* wraps the handlers of the items that take the person into the
+        conversation (reply, edit, go to the quoted message, another chat, a
+        call): a window listing messages over the conversation, such as the
+        pinned messages (ui/dialogs/pinned_messages_dialog.py), closes first
+        and runs them on the message once it is focused.
+        """
+        if index < 0 or index >= len(self._sorted_messages):
+            return None
         if self._is_separator(self._sorted_messages[index]):
-            return  # no context menu for separator
+            return None  # no context menu for separator
+        go       = leave or (lambda handler: handler)
         msg      = self._sorted_messages[index]
         msg_type = msg.get("messageType", "")
         msg_id   = msg.get("key", {}).get("id", "")
@@ -81,71 +104,78 @@ class MessageMenuMixin:
         is_call = is_call_log(msg)
 
         menu = wx.Menu()
+        # With messages marked, the mass actions are the menu itself and this
+        # message's own actions move into a submenu at its end: a plain
+        # "Forward" at the top level read as "forward what I marked" and sent
+        # only the focused message (reported 2026-12-01). `menu` stays the
+        # focused message's menu either way; `root` is what pops up.
+        root = wx.Menu() if getattr(self, "selected_messages", None) else menu
 
         if is_call and is_returnable_missed_call(
                 msg, str((self.conversation or {}).get("remoteJid") or "")):
             return_item = menu.Append(
                 wx.ID_ANY, f"{i18n.t('return_call_button')}\tCtrl+Shift+R")
-            self.Bind(wx.EVT_MENU, lambda e, m=msg: self._return_call(m), return_item)
+            self.Bind(wx.EVT_MENU, go(lambda e, m=msg: self._return_call(m)), return_item)
             menu.AppendSeparator()
 
-        if getattr(self, "selected_messages", None):
-            mass_menu = wx.Menu()
-
+        if root is not menu:
             # Each entry carries its own dedicated shortcut (see
             # create_accel_conversation's ID_BULK_*) — those work whatever
             # "Substituir atalhos por ações em massa..." is set to, unlike the
-            # single-message shortcuts this submenu's actions used to be
-            # reachable through only when that setting was on.
-            copy_selected_item = mass_menu.Append(
+            # single-message shortcuts these actions used to be reachable
+            # through only when that setting was on.
+            copy_selected_item = root.Append(
                 wx.ID_ANY, f"{i18n.t('copy_selected')}\tCtrl+Alt+Shift+C")
             self.Bind(wx.EVT_MENU, self._on_mass_copy_messages, copy_selected_item)
 
-            fwd_item = mass_menu.Append(
+            fwd_item = root.Append(
                 wx.ID_ANY, f"{i18n.t('forward_selected')}\tCtrl+Alt+Shift+E")
             self.Bind(wx.EVT_MENU, self._on_mass_forward_messages, fwd_item)
 
-            star_item = mass_menu.Append(
+            star_item = root.Append(
                 wx.ID_ANY, f"{i18n.t('star_selected')}\tCtrl+Alt+Shift+F")
             self.Bind(wx.EVT_MENU, self._on_mass_star_messages, star_item)
 
-            pin_item = mass_menu.Append(
+            pin_item = root.Append(
                 wx.ID_ANY, f"{i18n.t('pin_selected')}\tCtrl+Alt+Shift+X")
             self.Bind(wx.EVT_MENU, self._on_mass_pin_messages, pin_item)
+            # No shortcut of its own: Ctrl+Shift+P unpins the selection when
+            # every selected message is pinned (_on_ctrl_shift_p).
+            unpin_item = root.Append(wx.ID_ANY, i18n.t('unpin_selected'))
+            self.Bind(wx.EVT_MENU, self._on_mass_unpin_messages, unpin_item)
 
-            save_item = mass_menu.Append(
+            save_item = root.Append(
                 wx.ID_ANY, f"{i18n.t('save_selected')}\tCtrl+Alt+Shift+S")
             self.Bind(wx.EVT_MENU, self._on_mass_save_messages, save_item)
 
             # The bulk forms of Alt+Shift+T and Alt+Shift+N (issue #469). While
             # a run is under way they offer to cancel it instead.
-            transcribe_item = mass_menu.Append(
+            transcribe_item = root.Append(
                 wx.ID_ANY, f"{i18n.t('transcribe_selected')}\tCtrl+Alt+Shift+T")
             self.Bind(wx.EVT_MENU, self._on_mass_transcribe_messages, transcribe_item)
-            inline_item = mass_menu.Append(
+            inline_item = root.Append(
                 wx.ID_ANY, f"{i18n.t('transcribe_selected_inline')}\tCtrl+Alt+Shift+N")
             self.Bind(wx.EVT_MENU, self._on_mass_transcribe_inline_messages, inline_item)
-            translate_item = mass_menu.Append(wx.ID_ANY, popup_item_label(
+            translate_item = root.Append(wx.ID_ANY, popup_item_label(
                 self, i18n.t('translate_selected'), 'messages.ID_TRANSLATE_SELECTED'))
             self.Bind(wx.EVT_MENU, self._on_mass_translate_messages, translate_item)
-            delete_transcriptions_item = mass_menu.Append(
+            delete_transcriptions_item = root.Append(
                 wx.ID_ANY,
                 f"{i18n.t('transcription_bulk_delete_menu')}\tCtrl+Alt+Shift+Delete")
             self.Bind(wx.EVT_MENU, self._on_mass_delete_transcriptions,
                       delete_transcriptions_item)
 
-            delete_item = mass_menu.Append(
+            delete_item = root.Append(
                 wx.ID_ANY, f"{i18n.t('delete_selected')}\tCtrl+Shift+Delete")
             self.Bind(wx.EVT_MENU, self._on_mass_delete_messages, delete_item)
 
-            menu.AppendSubMenu(mass_menu, i18n.t("mass_actions"))
-            menu.AppendSeparator()
+            root.AppendSeparator()
 
         # A bulk transcription: stop the one running, or read the last one's
         # texts together (they outlive the selection that started it).
         bulk_item_key = self._bulk_transcription_menu_key()
         if bulk_item_key:
-            bulk_item = menu.Append(wx.ID_ANY, i18n.t(bulk_item_key))
+            bulk_item = root.Append(wx.ID_ANY, i18n.t(bulk_item_key))
             self.Bind(
                 wx.EVT_MENU,
                 (lambda e: self._ask_cancel_bulk_transcription())
@@ -153,7 +183,17 @@ class MessageMenuMixin:
                 else self._on_show_bulk_transcriptions,
                 bulk_item,
             )
-            menu.AppendSeparator()
+            root.AppendSeparator()
+
+        # Reply (Alt+R) leads the message's own items (issue #1044), ahead even
+        # of "go to quoted". Never in a channel, where an update quotes nothing
+        if not is_call and not (self.conversation or {}).get("remoteJid", "").endswith("@newsletter"):
+            reply_item = menu.Append(wx.ID_ANY, f"{i18n.t('reply_message')}\tAlt+R")
+            self.Bind(
+                wx.EVT_MENU,
+                go(lambda e, m=msg: self._on_menu_reply(m)),
+                reply_item,
+            )
 
         # ── "Ir para a mensagem citada" (only for reply messages) ─────────────
         ctx_reply = self._get_context_info(msg)
@@ -164,7 +204,7 @@ class MessageMenuMixin:
             )
             self.Bind(
                 wx.EVT_MENU,
-                lambda e, m=msg, c=ctx_reply: self._on_menu_goto_quoted(m, c),
+                go(lambda e, m=msg, c=ctx_reply: self._on_menu_goto_quoted(m, c)),
                 goto_item,
             )
             menu.AppendSeparator()
@@ -196,6 +236,10 @@ class MessageMenuMixin:
                 menu.AppendSeparator()
 
         # Message info (Alt+Shift+D)
+        mark = menu.Append(wx.ID_ANY, popup_item_label(
+            self, i18n.t("move_return_mark"), "messages.ID_MOVE_RETURN_MARK"))
+        self.Bind(wx.EVT_MENU, go(lambda e: self._on_bookmark_set_or_jump(
+            0, replace_at=self._find_index_by_msg_id(msg_id))), mark)
         data_item = menu.Append(wx.ID_ANY, f"{i18n.t('message_data')}\tAlt+Shift+D")
         self.Bind(
             wx.EVT_MENU,
@@ -254,11 +298,11 @@ class MessageMenuMixin:
                 converse_card_item = menu.Append(wx.ID_ANY, i18n.t("converse"))
                 self.Bind(
                     wx.EVT_MENU,
-                    lambda e, j=_card_jid: self._on_contact_converse(None, jid=j),
+                    go(lambda e, j=_card_jid, m=msg: self._on_contact_converse(None, jid=j, msg=m)),
                     converse_card_item,
                 )
             save_card_item = menu.Append(
-                wx.ID_ANY, f"{i18n.t('save_contact')}\tCtrl+Shift+S"
+                wx.ID_ANY, f"{i18n.t('save_contact')}\tCtrl+S"
             )
             self.Bind(
                 wx.EVT_MENU,
@@ -285,17 +329,9 @@ class MessageMenuMixin:
         # An order: its items and, for a business account that received it,
         # the answer (ui/conversation_panel/commerce.py).
         if self._can_view_order(msg):
-            order_item = menu.Append(wx.ID_ANY, i18n.t("commerce_view_order"))
+            order_item = menu.Append(wx.ID_ANY, i18n.t("commerce_view_pix") if is_pix_key_message(msg)
+                                     else i18n.t("commerce_view_order"))
             self.Bind(wx.EVT_MENU, lambda e, m=msg: self._show_order(m), order_item)
-
-        # Reply (Alt+R): never in a channel, where an update quotes nothing
-        if not is_call and not (self.conversation or {}).get("remoteJid", "").endswith("@newsletter"):
-            reply_item = menu.Append(wx.ID_ANY, f"{i18n.t('reply_message')}\tAlt+R")
-            self.Bind(
-                wx.EVT_MENU,
-                lambda e, m=msg: self._on_menu_reply(m),
-                reply_item,
-            )
 
         # ── Group-only: Reply privately / Converse with participant ────────────
         _conv_jid    = self.conversation.get("remoteJid", "") if self.conversation else ""
@@ -313,7 +349,7 @@ class MessageMenuMixin:
                 )
                 self.Bind(
                     wx.EVT_MENU,
-                    lambda e, m=msg, pj=_participant_jid: self._on_menu_reply_private(m, pj),
+                    go(lambda e, m=msg, pj=_participant_jid: self._on_menu_reply_private(m, pj)),
                     private_reply_item,
                 )
                 _pname = self._get_participant_name(_participant_jid, msg)
@@ -323,7 +359,7 @@ class MessageMenuMixin:
                 )
                 self.Bind(
                     wx.EVT_MENU,
-                    lambda e, pj=_participant_jid, pn=_pname: self._on_menu_converse_private(pj, pn),
+                    go(lambda e, pj=_participant_jid, pn=_pname: self._on_menu_converse_private(pj, pn)),
                     converse_item,
                 )
 
@@ -363,6 +399,16 @@ class MessageMenuMixin:
                 star_item,
             )
 
+            # Own label (issue 1125): local text that identifies the message.
+            has_label = bool(message_label(msg))
+            label_item = menu.Append(wx.ID_ANY, i18n.t(
+                "message_label_edit" if has_label else "message_label_add"))
+            self.Bind(wx.EVT_MENU, lambda e, m=msg: self._on_menu_message_label(m), label_item)
+            if has_label:
+                unlabel_item = menu.Append(wx.ID_ANY, i18n.t("message_label_remove"))
+                self.Bind(wx.EVT_MENU, lambda e, m=msg: self._on_menu_remove_message_label(m),
+                          unlabel_item)
+
             # Pin / Unpin in chat (Ctrl+Shift+P) — the real WhatsApp message-pin
             # feature, visible to every participant, unlike the private star
             # above. Shares its accelerator with the recording pause/resume
@@ -398,7 +444,7 @@ class MessageMenuMixin:
             menu.AppendSeparator()
             media_actions_added = True
             save_item = menu.Append(
-                wx.ID_ANY, f"{i18n.t('save_as')}\tCtrl+Shift+S"
+                wx.ID_ANY, f"{i18n.t('save_as')}\tCtrl+S"
             )
             self.Bind(wx.EVT_MENU, self._on_action_save_as, save_item)
         elif msg_type == "audioMessage":
@@ -408,15 +454,21 @@ class MessageMenuMixin:
             menu.AppendSeparator()
             media_actions_added = True
             save_audio_item = menu.Append(
-                wx.ID_ANY, f"{i18n.t('save_audio_as')}\tCtrl+Shift+S"
+                wx.ID_ANY, f"{i18n.t('save_audio_as')}\tCtrl+S"
             )
             self.Bind(wx.EVT_MENU, self._on_action_save_as, save_audio_item)
 
-        # Text translation (ui/conversation_panel/translation_actions.py): the
-        # item carries the chord the user bound it to (Shift+Enter by default).
-        if message_text(msg):
+        # Text or voice translation (translation_actions.py / voice_translation.py):
+        # the item carries the chord the user bound it to (Shift+Enter by default).
+        if message_text(msg) or is_translatable_voice(msg):
             translation_item = menu.Append(wx.ID_ANY, self._translation_menu_label())
             self.Bind(wx.EVT_MENU, lambda event: self._on_translate_message(msg), translation_item)
+            if not message_text(msg):
+                # A voice message: the item above opens the read-only window; this one puts the
+                # translation in the message row (voice_translation.py).
+                inline_item = menu.Append(wx.ID_ANY, i18n.t("translation_inline_message"))
+                self.Bind(wx.EVT_MENU, lambda event: self._on_translate_voice_message(msg, inline=True),
+                          inline_item)
         # From this message to the end, or cancel the run (translation_to_end.py).
         self._append_translation_to_end_items(menu, msg)
         chat = self.conversation or {}
@@ -437,6 +489,7 @@ class MessageMenuMixin:
             self.Bind(
                 wx.EVT_MENU, lambda e, m=msg: self._on_ai_action(message=m), ai_item
             )
+            self._append_ai_quick_menu_items(menu, msg, i18n)
 
         if self._saved_media_path(msg):
             if not media_actions_added:
@@ -516,7 +569,7 @@ class MessageMenuMixin:
             edit_item = menu.Append(wx.ID_ANY, f"{i18n.t('edit_message')}\tAlt+E")
             self.Bind(
                 wx.EVT_MENU,
-                lambda e, i=index, m=msg: self._on_menu_edit_message(i, m),
+                go(lambda e, i=index, m=msg: self._on_menu_edit_message(i, m)),
                 edit_item,
             )
 
@@ -532,12 +585,23 @@ class MessageMenuMixin:
                 lambda e, m=msg: self._on_menu_resend_message(m),
                 resend_item,
             )
+        if msg.get("_nr_pending_retry"):
+            # Fourth-option note: besides "Try sending again" (which retries
+            # the neural PROCESSING), the user may explicitly send the note
+            # as recorded — their choice, action by action (Fran 18:35);
+            # nothing ever sends the unprocessed audio on its own.
+            raw_item = menu.Append(wx.ID_ANY, i18n.t('nr_pending_send_raw'))
+            self.Bind(
+                wx.EVT_MENU,
+                lambda e, m=msg: self._on_menu_send_nr_pending_raw(m),
+                raw_item,
+            )
 
         if _is_text and is_missing_quote_failure(msg):
             restore_item = menu.Append(wx.ID_ANY, f"{i18n.t('restore_unsent_reply')}\tAlt+E")
             self.Bind(
                 wx.EVT_MENU,
-                lambda e, m=msg: self._on_restore_unsent_reply(m),
+                go(lambda e, m=msg: self._on_restore_unsent_reply(m)),
                 restore_item,
             )
 
@@ -563,9 +627,10 @@ class MessageMenuMixin:
             del_item,
         )
 
-        refresh_popup_shortcuts(self, 'messages', menu)
-        self.PopupMenu(menu)
-        menu.Destroy()
+        if root is not menu:
+            root.AppendSubMenu(menu, i18n.t("focused_message_actions"))
+        refresh_popup_shortcuts(self, 'messages', root)
+        return root
 
     # ── Message context menu handlers ────────────────────────────────────────
 
@@ -603,7 +668,7 @@ class MessageMenuMixin:
         if text:
             try:
                 pyperclip.copy(text)
-                self.main_window.output(self.main_window.i18n.t("msg_copied"))
+                self.main_window.output(self.main_window.i18n.t("msg_caption_copied"))
             except Exception:
                 self.main_window.output(self.main_window.i18n.t("msg_copy_error"))
         else:
@@ -679,7 +744,7 @@ class MessageMenuMixin:
         redirecting focus once its text changed to the reply-mode label.
         """
         if hasattr(self, "message_field"):
-            self.message_field.SetFocus()
+            self._focus_composer()
 
     def _on_accel_focus_list(self, event):
         """Alt+<messages-label mnemonic>: focus the messages list.
@@ -693,13 +758,16 @@ class MessageMenuMixin:
         if hasattr(self, "messages_list"):
             self.messages_list.SetFocus()
 
-    def _on_menu_reply(self, msg: dict):
-        """Enter reply mode: change field label, store quoted message, focus field."""
+    def _reply_refused(self, msg: dict) -> bool:
+        """True (and says why) when *msg* cannot be replied to. Shared with
+        the virtual buffer's Reply key (main_window/virtual_buffer_compose.py)."""
         if refuse_in_channel(self):
-            return
+            return True
+        if self._refuse_when_send_blocked():
+            return True
         if is_call_log(msg):
             self._reject_system_event_action(msg)
-            return
+            return True
         if self._is_system_event(msg):
             # System events ("Fulano tornou Sicrano administrador do grupo",
             # joins/leaves, revokes) carry no quotable content — WhatsApp
@@ -708,18 +776,24 @@ class MessageMenuMixin:
             # Announce the same message the send path already uses for a
             # lost quote and stay out of reply mode entirely.
             self.main_window.output(self.main_window.i18n.t("reply_quote_lost"))
-            return
-        self._quoted_message = msg
+            return True
+        return False
+
+    def _reply_label(self, msg: dict) -> str:
+        """"Reply to <sender>" (in <group>): the field's label in reply mode."""
         i18n      = self.main_window.i18n
         sender    = self._sender_label(msg)
         jid       = self.conversation.get("remoteJid", "") if self.conversation else ""
-        is_group  = jid.endswith("@g.us")
+        if jid.endswith("@g.us") and not msg.get("key", {}).get("fromMe", False):
+            return i18n.t("reply_to_group").format(name=sender, group=self.conversation_name)
+        return i18n.t("reply_to").format(name=sender)
 
-        if is_group and not msg.get("key", {}).get("fromMe", False):
-            group_name = self.conversation_name
-            label = i18n.t("reply_to_group").format(name=sender, group=group_name)
-        else:
-            label = i18n.t("reply_to").format(name=sender)
+    def _on_menu_reply(self, msg: dict):
+        """Enter reply mode: change field label, store quoted message, focus field."""
+        if self._reply_refused(msg):
+            return
+        self._quoted_message = msg
+        label = self._reply_label(msg)
 
         set_shortcut_label(self, self.message_label, 'messages.ID_ALT_FOCUS_FIELD', label)
         self._remove_quote_btn.Show()
@@ -954,11 +1028,12 @@ class MessageMenuMixin:
         panel = wx.Panel(dlg)
         sizer = wx.BoxSizer(wx.VERTICAL)
         text_ctrl = wx.TextCtrl(
-            panel, value=word_wrap(text),
+            panel, value=viewer_text(text, message_viewer_wraps(self.main_window.settings)),
             style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_DONTWRAP,
         )
         sizer.Add(text_ctrl, 1, wx.EXPAND | wx.ALL, 8)
-        # The wrap above is only for line-by-line reading. Copying hands out
+        # The wrap above (unless the box below is off, #923) is only for
+        # line-by-line reading. Copying hands out
         # the message as written: the same range of the original, with its
         # spaces where the wrap put breaks. Ctrl+C / Ctrl+Insert are consumed
         # here; the native context menu's Copy arrives as EVT_TEXT_COPY.
@@ -990,6 +1065,23 @@ class MessageMenuMixin:
 
         text_ctrl.Bind(wx.EVT_KEY_DOWN, _on_text_key)
         text_ctrl.Bind(wx.EVT_TEXT_COPY, _copy_original)
+
+        # "Wrap long lines" (issue #923): off shows only the message's own
+        # line breaks. Both views have the original's length, so the reading
+        # position and the copy above survive the switch.
+        settings = self.main_window.settings
+        wrap_check = wx.CheckBox(panel, label=i18n.t("msg_text_word_wrap"))
+        wrap_check.SetValue(message_viewer_wraps(settings))
+
+        def _on_wrap(event):
+            point = len(text_ctrl.GetRange(0, text_ctrl.GetInsertionPoint()))
+            shown, native = switch_wrap(settings, text, wrap_check.GetValue(), point)
+            self.main_window._schedule_save_settings()
+            text_ctrl.ChangeValue(shown)
+            text_ctrl.SetInsertionPoint(native)
+
+        wrap_check.Bind(wx.EVT_CHECKBOX, _on_wrap)
+        sizer.Add(wrap_check, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
         close_btn = wx.Button(panel, wx.ID_CANCEL, label=i18n.t("close"))
         sizer.Add(close_btn, 0, wx.ALIGN_RIGHT | wx.RIGHT | wx.BOTTOM, 8)
         panel.SetSizer(sizer)

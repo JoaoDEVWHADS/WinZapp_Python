@@ -148,7 +148,7 @@ class _FakeDb:
             raise TimeoutError("db busy")
         return True
 
-    def delete_message_transcription(self, jids, msg_id, deleted_at):
+    def delete_message_transcription(self, jids, msg_id, deleted_at, description=None):
         self.calls.append(("delete", tuple(jids), msg_id, deleted_at))
         if self.fail:
             raise TimeoutError("db busy")
@@ -1374,7 +1374,7 @@ class TestAltShiftTIsOurs:
         assert [m["key"]["id"] for m in seen] == ["B"]
 
     def test_the_menu_item_is_guarded_by_is_transcribable_and_shows_the_shortcut(self):
-        source = inspect.getsource(ConversationsPanel.on_messages_context_menu)
+        source = inspect.getsource(ConversationsPanel._message_context_menu)
         tree = ast.parse(source.lstrip())
         guarded = [
             n for n in ast.walk(tree)
@@ -1876,7 +1876,7 @@ class TestDeletingAStoredTranscription:
 
 class TestTheMenuOffersWhatIsStored:
     def _branch(self):
-        source = inspect.getsource(ConversationsPanel.on_messages_context_menu)
+        source = inspect.getsource(ConversationsPanel._message_context_menu)
         tree = ast.parse(source.lstrip())
         [guarded] = [
             n for n in ast.walk(tree)

@@ -291,16 +291,26 @@ class TestMixedComposer(unittest.TestCase):
             stereo_voice_bitrate_kbps, voice_bitrate_kbps,
         )
         from core.voice_recording_mode import recording_output_channels, prepare_voice_pcm
+        from core.voice_nr_send_plan import plan_send_reduction
+        from core.voice_nr_options import effective_nr_on_failure, voice_nr_engine, voice_nr_moment, voice_nr_on_failure
         from ui.conversation_panel.typing_row import append_message_row, message_row_count  # pure; no wx
         from core.pending_timestamp import pending_send_timestamp
-        from core.ordered_dispatch import voice_dispatcher
-        namespace = dict(voice_dispatcher=voice_dispatcher, logging=logging, os=os, tempfile=tempfile, time=time, uuid=uuid,
+        from core.ordered_dispatch import OrderedDispatcher
+        # Not the process-wide dispatcher: a ticket this file leaves held would
+        # block every later send to the same chat in other test files.
+        self.voice_dispatcher = OrderedDispatcher()
+        namespace = dict(voice_dispatcher=self.voice_dispatcher, logging=logging, os=os, tempfile=tempfile, time=time, uuid=uuid,
                          pending_send_timestamp=pending_send_timestamp, wave=wave, threading=self.threads, wx=fake_wx,
                          recording_output_channels=recording_output_channels,
                          prepare_voice_pcm=prepare_voice_pcm,
                          encode_as_stereo=encode_as_stereo, bitrate_arg=bitrate_arg,
                          voice_bitrate_kbps=voice_bitrate_kbps,
                          stereo_voice_bitrate_kbps=stereo_voice_bitrate_kbps,
+                         voice_nr_engine=voice_nr_engine,
+                         voice_nr_moment=voice_nr_moment,
+                         voice_nr_on_failure=voice_nr_on_failure,
+                         effective_nr_on_failure=effective_nr_on_failure,
+                         plan_send_reduction=plan_send_reduction,
                          drop_empty_side=drop_empty_side,
                          STEREO_MIMETYPE=STEREO_MIMETYPE,
                          encrypt=encrypt, data_path=lambda name: str(self.folder / name),
@@ -308,7 +318,8 @@ class TestMixedComposer(unittest.TestCase):
                          append_message_row=append_message_row,
                          message_row_count=message_row_count)
         # Bind the actual send handler; no wx/App or capture APIs are imported.
-        bind(self.p, ['_send_voice_message', '_encode_stereo_voice'], namespace)
+        bind(self.p, ['_send_voice_message', '_encode_stereo_voice',
+                      '_reduce_for_send'], namespace)
 
     def encode(self, ffmpeg, wav_path, bitrate='192k'):
         import wave
@@ -410,6 +421,27 @@ class TestMixedComposer(unittest.TestCase):
         self.assertFalse(self.m4a_paths[0].exists())
         self.assertFalse((self.folder / 'voice_messages' / (local_id + '.msv')).exists())
 
+    def test_cancel_while_the_ticket_waits_to_enqueue_cannot_resurrect_send(self):
+        # The recording is encoded, but an earlier one to the same chat still
+        # holds the dispatcher: the cancel lands between _process and _enqueue,
+        # when the queue has nothing to cancel yet.
+        from unittest.mock import patch
+        held = []
+        with patch.object(self.voice_dispatcher, 'complete',
+                          side_effect=lambda jid, ticket, action: held.append(action)):
+            self.p._send_voice_message(None)
+            self.threads.drain()
+        self.assertEqual(len(held), 1)
+        self.assertTrue(callable(held[0]))
+        msg = self.p._sorted_messages[0]
+        local_id = msg['_local_id']
+        self.p._cancelled_pending_messages[local_id] = msg
+        msg['_cancelled_awaiting_id'] = True
+        held[0]()
+        self.drain_ui()
+        self.p.main_window.message_queue.enqueue.assert_not_called()
+        self.p.main_window._on_cancelled_message_dropped.assert_called_once_with(local_id)
+
     def _enqueued_after_send(self):
         self.p._send_voice_message(None)
         self.threads.drain()
@@ -499,6 +531,7 @@ class TestMixedComposer(unittest.TestCase):
         self.drain_ui()
         pm = self.p.main_window.message_queue.enqueue.call_args.args[0]
         mw = self.p.main_window
+        mw._virtual_buffer_send_settled = lambda local, outcome: False
         mw._is_cancelled_send = lambda local: False
         mw.db = SimpleNamespace(update_message_id=Mock())
         mw.message_sent_sound = SimpleNamespace(play=Mock())

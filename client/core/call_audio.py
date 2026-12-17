@@ -7,7 +7,6 @@ plays the PCM extracted from the remote WebRTC track.
 
 from __future__ import annotations
 
-import base64
 import logging
 import queue
 import sys
@@ -15,18 +14,21 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from core.call_media_ownership import accepts_media_epoch, media_fields, next_stream_epoch, valid_media_epoch
-from core.call_media_ownership import CapturedPCM, PlaybackPCM
+from core.call_media_ownership import accepts_media_epoch, next_stream_epoch, valid_media_epoch
+from core.call_media_ownership import CapturedPCM, PlaybackPCM, TimedPlaybackPCM
 from typing import Optional
 
 import numpy as np
 
 from core.audio_devices import repair_device_name
 from core.call_audio_processing import CallAudioProcessor
-from core.call_audio_resampling import MicrophonePCMEncoder, StreamingMonoResampler
+from core.call_audio_resampling import MicrophonePCMEncoder, PerSenderResampler, StreamingMonoResampler
 from core.call_audio_output import render_output
+from core.call_neural_denoise import CallNeuralDenoiser, is_available as neural_noise_available
+from core.call_audio_transport import CallAudioTransport, SocketIOCallAudioTransport
 from core.call_audio_channels import MicrophoneDownmix, log_downmix_side, shared_channel_counts
 from core.call_desktop_audio import CallDesktopAudio, mix_desktop_pcm
+from core.live_translation import LiveTranslationDirection, OUTPUT_RATE, OutgoingTranslationGate
 
 try:
     import sounddevice as sd
@@ -115,6 +117,12 @@ class CallAudioConfig:
     # in the same module as the echo canceller.
     noise_suppression: bool = False
     neonize_audio: bool = False
+    # DPDFNet neural noise reduction on the outgoing microphone
+    # (core/call_neural_denoise.py), after the echo canceller. Independent of
+    # noise_suppression: that one needs no download, this one needs the model.
+    # With both on the neural stage does the work and WebRTC's suppressor stays
+    # off; asked for without the model, WebRTC's suppressor is used instead.
+    neural_noise_suppression: bool = False
 
 
 class CallAudioUnavailable(RuntimeError):
@@ -409,15 +417,12 @@ class _OutputJitterBuffer:
 class CallAudioSession:
     """Own the Python side of one low-latency voice-call audio pipeline."""
 
-    def __init__(
-        self,
-        sio,
-        config: CallAudioConfig,
-        *,
-        sounddevice_module=None,
-        output_factory=None,
-    ):
+    def __init__(self, sio, config: CallAudioConfig, *, sounddevice_module=None,
+                 output_factory=None,
+                 transport: CallAudioTransport | None = None):
         self._sio = sio
+        self._transport = (transport if transport is not None
+                           else SocketIOCallAudioTransport(sio, config.session))
         self._config = config
         self._sounddevice_injected = sounddevice_module is not None
         self._sd = sd if sounddevice_module is None else sounddevice_module
@@ -430,15 +435,26 @@ class CallAudioSession:
         self._input_generation = 0
         self._output_rate = CALL_SAMPLE_RATE
         self._mic_queue: "queue.Queue[CapturedPCM]" = queue.Queue(maxsize=CALL_MIC_QUEUE_LIMIT)
-        self._output_queue: "queue.Queue[PlaybackPCM]" = queue.Queue(
-            maxsize=CALL_OUTPUT_QUEUE_LIMIT
-        )
         # The reservoir the output callback drains; the player thread fills it.
         self._output_buffer = _OutputJitterBuffer(self._output_rate, neonize=config.neonize_audio)
+        output_limit = CALL_OUTPUT_QUEUE_LIMIT
+        if config.neonize_audio:
+            from core.call_neteq_buffer import NetEqOutputBuffer, TIMED_INGRESS_CAPACITY
+            self._output_buffer = NetEqOutputBuffer(self._output_buffer, self._output_rate)
+            # A group call's timed ingress grows with the senders heard
+            # (timed_ingress_limit); the queue's own bound must not cut it.
+            output_limit = max(output_limit, TIMED_INGRESS_CAPACITY)
+        self._output_queue: "queue.Queue[PlaybackPCM]" = queue.Queue(maxsize=output_limit)
+
         logging.info("[call_audio] output profile=%s prebuffer/target/cap=%s ms",
                      "neonize" if config.neonize_audio else "default",
                      "/".join(map(str, output_buffer_profile(config.neonize_audio))))
         self._output_resampler = StreamingMonoResampler()
+        self._output_timed_source = None
+        self._group_resamplers = PerSenderResampler()
+        # Set by the player when a group frame had nowhere to go (no NetEq,
+        # live translation); the next underrun pass releases the transport.
+        self._group_fallback_due = False
         self._output_underruns_logged = 0
         self._stop_event = threading.Event()
         # Held around every write to the output stream and around replacing
@@ -455,17 +471,39 @@ class CallAudioSession:
         self._microphone_muted = False
         self._desktop_audio = None
         self._desktop_audio_lock = threading.Lock()
+        self._translation_lock = threading.Lock()
+        self._live_translation = ()
+        self._translation_gate = OutgoingTranslationGate(CALL_SAMPLE_RATE)
         self._media_epoch = ''
         self._dequeued_media_epoch = ''
         self._stream_epoch = next_stream_epoch()
         # Built when the microphone opens (_restart_echo_reference), not here:
         # the ringing monitor builds a session too and never captures.
         self._processor: Optional[CallAudioProcessor] = None
+        # The neural stage after the processor; built there too, loaded on the
+        # sender thread's first frame.
+        self._neural_denoiser: Optional[CallNeuralDenoiser] = None
         # (samples, rate) chunks copied out of the output callback; the sender
         # thread resamples them into the processor, so the realtime callback
         # only pays for a copy. Bounded: nobody drains it while ringing.
         self._echo_reference_tap: "deque[tuple[np.ndarray, int]]" = deque(maxlen=64)
         self._reference_resampler = _ReferenceResampler()
+        # Live captions (core/call_captions.py): a copy of the received PCM
+        # for a consumer on its own threads. None unless the user turned the
+        # captions on; set and cleared by plain assignment.
+        self._caption_tap = None
+        configure_transport = getattr(self._transport, 'configure', None)
+        if callable(configure_transport):
+            configure_transport(self.enqueue_remote_audio, self._stream_epoch)
+
+    def set_caption_tap(self, tap) -> None:
+        self._caption_tap = tap
+
+    @property
+    def remote_underruns(self) -> int:
+        """How often the playback reservoir starved: the captions' guard reads
+        it to see whether they made the call worse."""
+        return self._output_buffer.underruns
 
     @property
     def microphone_muted(self) -> bool:
@@ -474,7 +512,57 @@ class CallAudioSession:
     def set_microphone_muted(self, muted: bool) -> None:
         """Mute only this call's outgoing microphone, keeping the stream alive."""
         self._microphone_muted = bool(muted)
+        with self._translation_lock:
+            self._translation_gate.reset()
+            if len(self._live_translation) == 2:
+                self._live_translation[1].set_muted(self._microphone_muted)
         logging.info("[call_audio] microphone %s", "muted" if self._microphone_muted else "unmuted")
+
+    @property
+    def live_translation(self):
+        return self._live_translation
+
+    def start_live_translation(self, key, my_language, peer_language, on_state, *, duck=False):
+        with self._translation_lock:
+            if not self.running or self._live_translation:
+                return False
+            incoming = LiveTranslationDirection(
+                key, my_language, OUTPUT_RATE, on_state, play=self._play_translated_call_audio,
+                duck=duck)
+            directions = [incoming]
+            if peer_language:
+                outgoing = LiveTranslationDirection(key, peer_language, CALL_SAMPLE_RATE, on_state)
+                outgoing.set_muted(self._microphone_muted)
+                directions.append(outgoing)
+            self._live_translation = tuple(directions)
+            fallback = getattr(self._transport, 'fallback', None)
+            if callable(fallback):
+                fallback()
+
+            self._translation_gate.reset()
+            try:
+                for direction in directions:
+                    direction.start()
+            except RuntimeError:
+                self._live_translation = ()
+                for direction in directions:
+                    direction.stop()
+                raise
+            return True
+
+    def stop_live_translation(self):
+        with self._translation_lock:
+            if not self._live_translation:
+                return False
+            directions, self._live_translation = self._live_translation, ()
+            for direction in directions:
+                direction.stop()
+            return True
+
+    def _play_translated_call_audio(self, direction, pcm, rate):
+        with self._translation_lock:
+            if direction in self._live_translation and not self._stop_event.is_set():
+                self._put_drop_oldest(self._output_queue, PlaybackPCM(pcm, rate, self._media_epoch))
 
     @property
     def desktop_audio(self):
@@ -504,6 +592,10 @@ class CallAudioSession:
             return True
 
     @property
+    def native_audio_active(self):
+        return bool(getattr(self._transport, 'receiving_native', False))
+
+    @property
     def media_epoch(self):
         return self._media_epoch
 
@@ -520,8 +612,12 @@ class CallAudioSession:
             self._drain_queue(self._output_queue)
             self._output_buffer.reset()
             self._output_resampler.reset()
+            self._group_resamplers.reset()
             self._media_epoch = epoch
-            return True
+        bind_owner = getattr(self._transport, 'bind_owner', None)
+        if callable(bind_owner):
+            bind_owner(epoch)
+        return True
 
     @property
     def running(self) -> bool:
@@ -554,6 +650,7 @@ class CallAudioSession:
         # runs, and it must find an empty, correctly scaled reservoir.
         self._output_buffer.configure(self._output_rate)
         self._output_resampler.reset()
+        self._group_resamplers.reset()
         try:
             self._output_stream.start()
         except Exception:
@@ -634,10 +731,23 @@ class CallAudioSession:
         self._echo_reference_tap.clear()
         self._reference_resampler.reset()
         self._processor = None
-        if self._config.echo_cancellation or self._config.noise_suppression:
+        self._neural_denoiser = None
+        config = self._config
+        use_neural = bool(config.neural_noise_suppression) and neural_noise_available()
+        if use_neural:
+            self._neural_denoiser = CallNeuralDenoiser()
+            logging.info("[call_audio] neural noise reduction on after the echo canceller")
+        elif config.neural_noise_suppression:
+            logging.warning("[call_audio] neural noise reduction asked for but the model "
+                            "or onnxruntime is missing; WebRTC's suppressor is used")
+        # The neural stage replaces WebRTC's suppressor; without the model the
+        # option still does something.
+        webrtc_noise = bool(config.noise_suppression or config.neural_noise_suppression) \
+            and not use_neural
+        if config.echo_cancellation or webrtc_noise:
             self._processor = CallAudioProcessor(
-                echo_cancellation=self._config.echo_cancellation,
-                noise_suppression=self._config.noise_suppression,
+                echo_cancellation=config.echo_cancellation,
+                noise_suppression=webrtc_noise,
             )
             logging.info("[call_audio] microphone processing: %s",
                          self._processor.diagnostics())
@@ -670,7 +780,9 @@ class CallAudioSession:
             # The ring's audio is gone with its stream; the new device may
             # even run at a different rate.
             self._output_buffer.configure(rate)
+            self._configure_transport_playout()
             self._output_resampler.reset()
+            self._group_resamplers.reset()
             try:
                 stream.start()
             except Exception:
@@ -690,6 +802,10 @@ class CallAudioSession:
         silence for the rest of the call.
         """
         self._stop_event.set()
+        close_transport = getattr(self._transport, 'close', None)
+        if callable(close_transport):
+            close_transport()
+        self.stop_live_translation()
         self.stop_desktop_audio()
         self._output_buffer.set_owner(None)
         if notify_bridge:
@@ -705,14 +821,16 @@ class CallAudioSession:
             self._close_stream(self._output_stream)
             self._output_stream = None
             self._output_resampler.reset()
+            self._group_resamplers.reset()
         self._drain_queue(self._mic_queue)
         self._drain_queue(self._output_queue)
         self._output_buffer.reset()
         self._echo_reference_tap.clear()
         self._reference_resampler.reset()
         self._processor = None
+        self._neural_denoiser = None
 
-    def enqueue_remote_audio(self, pcm: bytes, sample_rate: int, *, media_epoch=None) -> None:
+    def enqueue_remote_audio(self, pcm: bytes, sample_rate: int, *, media_epoch=None, timeline=None) -> None:
         epoch = self._media_epoch
         if self._stop_event.is_set() or not pcm:
             return
@@ -723,7 +841,29 @@ class CallAudioSession:
             sample_rate = int(sample_rate or CALL_SAMPLE_RATE)
         except (TypeError, ValueError):
             sample_rate = CALL_SAMPLE_RATE
-        self._put_drop_oldest(self._output_queue, PlaybackPCM(bytes(pcm), sample_rate, epoch))
+        # The original speech, before a live translation takes it over. The
+        # tap's offer() is one bounded append and never raises or blocks.
+        tap = self._caption_tap
+        if tap is not None:
+            try:
+                tap.offer(pcm, sample_rate)
+            except Exception:
+                # The captions are optional; the call's audio is not.
+                self._caption_tap = None
+        directions = self._live_translation
+        if directions and directions[0].feed(pcm, sample_rate):
+            return
+        item = (TimedPlaybackPCM(bytes(pcm), sample_rate, epoch, *timeline)
+                if timeline is not None else PlaybackPCM(bytes(pcm), sample_rate, epoch))
+        if timeline is not None:
+            from core.call_neteq_buffer import timed_ingress_limit
+            limit = timed_ingress_limit(getattr(self._output_buffer, 'stream_count', 0), item.mixed)
+            while self._output_queue.qsize() >= limit:
+                try:
+                    self._output_queue.get_nowait()
+                except queue.Empty:
+                    break
+        self._put_drop_oldest(self._output_queue, item)
 
     def switch_input_device(self, device_name: str) -> bool:
         """Switch only microphone capture while keeping the call session alive.
@@ -1329,6 +1469,14 @@ class CallAudioSession:
                         logging.exception("[call_audio] microphone processing failed")
                     if not pcm:
                         continue
+                # After the processor, never before it: the echo canceller needs
+                # the microphone still related to the speaker. Also before the
+                # mute check, so the model's state stays continuous.
+                neural = self._neural_denoiser
+                if neural is not None:
+                    pcm = self._denoise_microphone(neural, pcm)
+                    if not pcm:
+                        continue
 
                 try:
                     if epoch != self._media_epoch:
@@ -1342,6 +1490,8 @@ class CallAudioSession:
                     if processor is not None and self._mic_frames_sent % 250 == 0:
                         logging.info("[call_audio] microphone processing: %s",
                                      processor.diagnostics())
+                    if neural is not None and self._mic_frames_sent % 250 == 0:
+                        self._log_neural_diagnostics(neural)
                     if self._mic_frames_sent == 1 or self._mic_frames_sent % 50 == 0:
                         logging.info(
                             "[call_audio] microphone sent session=%s frames=%s bytes=%s",
@@ -1352,6 +1502,17 @@ class CallAudioSession:
                     time.sleep(0.05)
 
     def _emit_microphone_frame(self, pcm, epoch):
+        # Tap the processed microphone before mixing desktop audio or NVDA.
+        with self._translation_lock:
+            directions = self._live_translation
+            if self._microphone_muted:
+                pcm = bytes(len(pcm))
+            elif len(directions) == 2:
+                outgoing = directions[1]
+                if outgoing.feed(pcm, CALL_SAMPLE_RATE):
+                    pcm = self._translation_gate.select(pcm, outgoing.take)
+                else:
+                    self._translation_gate.reset()
         # The lock covers only the mix: Stop sharing and hang-up take it from
         # the UI thread, so it must never be held across network I/O.
         with self._desktop_audio_lock:
@@ -1362,13 +1523,9 @@ class CallAudioSession:
                 pcm = mix_desktop_pcm(pcm, worker.take(len(pcm)), worker.volume)
         if self._stop_event.is_set() or epoch != self._media_epoch:
             return
-        self._sio.emit("call:audio:mic", {
-            "session": self._config.session,
-            **media_fields(epoch, self._stream_epoch),
-            "sampleRate": CALL_SAMPLE_RATE,
-            "encoding": "base64",
-            "pcm": base64.b64encode(pcm).decode("ascii"),
-        })
+        self._transport.send_microphone(
+            pcm, sample_rate=CALL_SAMPLE_RATE,
+            media_epoch=epoch, stream_epoch=self._stream_epoch)
 
     def _process_microphone(self, processor: CallAudioProcessor, pcm: bytes) -> bytes:
         """Run one microphone chunk through the processor.
@@ -1384,6 +1541,67 @@ class CallAudioSession:
                 break
             processor.push_reference(self._reference_resampler.process(chunk, rate))
         return _pcm16_bytes(processor.process(_pcm16_float32(pcm)))
+
+    def _denoise_microphone(self, neural: CallNeuralDenoiser, pcm: bytes) -> bytes:
+        """Run one microphone chunk through the neural stage.
+
+        Same length in and out (the stage is primed with silence, see
+        core/call_neural_denoise.py). A stage that fails or cannot keep up is
+        dropped for the rest of the call and WebRTC's suppressor takes over:
+        the other person hears a worse filter, never a gap.
+        """
+        try:
+            cleaned = _pcm16_bytes(neural.process(_pcm16_float32(pcm)))
+        except Exception:
+            logging.exception("[call_audio] neural noise reduction failed; falling back")
+            self._fall_back_from_neural()
+            return pcm
+        if neural.too_slow:
+            logging.warning("[call_audio] neural noise reduction cannot keep up (%s); "
+                            "falling back", neural.diagnostics())
+            self._fall_back_from_neural()
+        return cleaned
+
+    @staticmethod
+    def _log_neural_diagnostics(neural: CallNeuralDenoiser) -> None:
+        """The neural stage's state, and its levels at DEBUG only.
+
+        The levels (how much quieter the pauses come out than they went in) are
+        what tells whether the model is helping; they cost a measurement per
+        chunk, so they exist only while Settings > Advanced > Log level is
+        DEBUG and an ordinary user's log never carries them.
+        """
+        logging.info("[call_audio] neural noise reduction: %s", neural.diagnostics())
+        if logging.getLogger().isEnabledFor(logging.DEBUG):
+            levels = neural.levels()
+            if levels:
+                logging.debug("[call_audio] neural noise levels: %s", levels)
+
+    def _fall_back_from_neural(self) -> None:
+        """Drop the neural stage; WebRTC's suppressor replaces it.
+
+        The module cannot switch its suppressor on while running, so the
+        processor is rebuilt with it, and the echo canceller learns the echo
+        path again (a few seconds). Runs on the sender thread, the only one
+        that uses the processor. The raw audio that follows is 60 ms ahead of
+        the cleaned audio before it, so the switch can be heard as one small
+        jump; accepted, once per call. Nothing is rebuilt once the session is
+        stopping, or stop() would be undone with a processor nobody closes.
+        """
+        self._neural_denoiser = None
+        if self._stop_event.is_set():
+            return
+        try:
+            processor = CallAudioProcessor(
+                echo_cancellation=self._config.echo_cancellation,
+                noise_suppression=True,
+            )
+            processor.set_stream_delay_ms(1000 * (
+                self._stream_latency(self._output_stream)
+                + self._stream_latency(self._input_stream)))
+            self._processor = processor
+        except Exception:
+            logging.exception("[call_audio] could not build WebRTC noise suppression")
 
     def _new_output_callback(self, rate):
         owner = object()
@@ -1462,18 +1680,58 @@ class CallAudioSession:
                     if self._output_stream is None:
                         continue
                     target_rate = self._output_rate
+                    if isinstance(item, TimedPlaybackPCM) and item.mixed:
+                        self._push_group_sender(item, samples, source_rate, target_rate)
+                        continue
                     # Share stream-swap ownership with the FIR history and
                     # reservoir push: no old-rate packet may enter a new sink.
+                    source = ((source_rate, item.ssrc, item.clock)
+                              if isinstance(item, TimedPlaybackPCM) else None)
+                    if source != self._output_timed_source:
+                        self._output_resampler.reset()
+                        self._group_resamplers.reset()
+                        self._output_timed_source = source
                     samples = self._output_resampler.process(samples, source_rate, target_rate)
                     if samples.size:
-                        self._output_buffer.push(samples)
+                        if isinstance(item, TimedPlaybackPCM) and not self._live_translation:
+                            self._output_buffer.push_timed(samples, item.timestamp, source_rate, item.ssrc, item.clock)
+                        else:
+                            self._output_buffer.push(samples)
             except Exception:
                 logging.exception("[call_audio] failed to play remote call audio")
                 time.sleep(0.05)
             self._log_output_underruns()
 
+    def _push_group_sender(self, item, samples, source_rate, target_rate) -> None:
+        """One group-call sender's timed PCM, under the output lock, into its
+        own NetEq. It never enters the single-source reservoir (live
+        translation, or a buffer without NetEq): the senders would interleave
+        there. Dropped meanwhile, until the transport falls back to the
+        bridge's participant mixer."""
+        push_timed = getattr(self._output_buffer, 'push_timed', None)
+        if (self._live_translation or not callable(push_timed)
+                or not getattr(self._output_buffer, 'native_available', False)):
+            # Released outside the output lock, like a NetEq failure.
+            self._group_fallback_due = True
+            return
+        samples = self._group_resamplers.process(
+            item.ssrc, (source_rate, item.clock), samples, source_rate, target_rate)
+        if samples.size:
+            push_timed(samples, item.timestamp, source_rate, item.ssrc, item.clock, mixed=True)
+
     def _log_output_underruns(self) -> None:
         """Report starvation from OUTSIDE the callback, rate limited."""
+        group_fallback, self._group_fallback_due = self._group_fallback_due, False
+        if group_fallback and not getattr(self._output_buffer, 'native_failed', False):
+            fallback = getattr(self._transport, 'fallback', None)
+            if callable(fallback):
+                fallback()
+        if getattr(self._output_buffer, 'native_failed', False):
+            self._output_buffer.release_failed()
+            fallback = getattr(self._transport, 'fallback', None)
+            if callable(fallback):
+                fallback()
+
         underruns = self._output_buffer.underruns
         if not underruns:
             return
@@ -1489,19 +1747,27 @@ class CallAudioSession:
             self._output_buffer.buffered_samples,
         )
 
+    def _configure_transport_playout(self) -> None:
+        playout = getattr(self._transport, 'configure_playout', None)
+        if callable(playout):
+            timed = bool(getattr(self._output_buffer, 'native_available', False)) and not self._live_translation
+            if not timed:
+                # Without NetEq a group call silently falls back to the bridge's mixer.
+                logging.info("[call_audio] playout=compatible: %s",
+                             getattr(self._output_buffer, 'unavailable_reason', None)
+                             or ('live translation' if self._live_translation else 'no NetEq buffer'))
+            playout(timed)
+
     def _emit_start(self) -> None:
         try:
-            self._sio.emit(
-                "call:audio:start",
-                {"session": self._config.session},
-            )
+            self._configure_transport_playout()
+            self._transport.start()
         except Exception:
             logging.debug("[call_audio] could not emit call:audio:start", exc_info=True)
 
     def _emit_stop(self) -> None:
         try:
-            self._sio.emit("call:audio:stop", {"session": self._config.session,
-                                              **media_fields(self._media_epoch, self._stream_epoch)})
+            self._transport.stop(media_epoch=self._media_epoch, stream_epoch=self._stream_epoch)
         except Exception:
             logging.debug("[call_audio] could not emit call:audio:stop", exc_info=True)
 

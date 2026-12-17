@@ -5,6 +5,7 @@ the ConversationsPanel instance, so every attribute set in
 ConversationsPanel.__init__/init_UI is available here.
 """
 
+import functools
 import logging
 import os
 import sound_lib.stream as sl_stream
@@ -20,6 +21,7 @@ from core.utils import (
 )
 from core.audio_transcode import transcode_audio_to_wav
 from core import playback_controls
+from core.spoken_duration import spoken_progress
 
 
 
@@ -38,6 +40,39 @@ def _is_output_device_error(error) -> bool:
         return int(head) in _OUTPUT_DEVICE_ERRORS
     return "BASS_Init" in text
 
+
+def pause_voice_for_recording(panel):
+    """Pause a playing voice note and cancel any voice playback already queued."""
+    settings = getattr(panel.main_window, "settings", None) or {}
+    if not settings.get("user_interface", {}).get("pause_voice_on_record", True):
+        return
+    # Downloads and chain callbacks that predate this recording may finish later.
+    panel._voice_playback_epoch = getattr(panel, "_voice_playback_epoch", 0) + 1
+    if getattr(panel, "_is_in_audio_chain", False):
+        panel._cancel_pending_chain_timers()
+        panel._is_in_audio_chain = False
+        panel._release_chain_held_repaints()
+    if getattr(panel, "_current_audio_is_voice", False) and panel._is_audio_playing:
+        panel.toggle_current_audio_playback(pause_only=True)
+
+
+def answer_as_buffer_key(main_window, func, *args, **kwargs):
+    """Run *func* as a virtual buffer key's answer: what it says is heard
+    from the other program the key was pressed in. For the playback that a
+    buffer key started and that finishes later (after a download), when the
+    key itself has already returned."""
+    before = getattr(main_window, "_virtual_buffer_answering", False)
+    main_window._virtual_buffer_answering = True
+    try:
+        return func(*args, **kwargs)
+    finally:
+        main_window._virtual_buffer_answering = before
+
+
+def _run(func, *args, **kwargs):
+    return func(*args, **kwargs)
+
+
 class AudioPlaybackMixin:
     """Playing voice/audio messages: play/pause, chaining, speed, seek and the
     audio controls.
@@ -45,7 +80,7 @@ class AudioPlaybackMixin:
 
     # ── Audio / video playback ──────────────────────────────────────────────
 
-    def toggle_current_audio_playback(self):
+    def toggle_current_audio_playback(self, *, pause_only=False):
         """Ctrl+Alt+Shift+P: pause/resume whatever voice or audio message is
         currently loaded, without needing a specific message/row — unlike
         _toggle_playback(), which always needs one to know what to switch
@@ -63,7 +98,7 @@ class AudioPlaybackMixin:
                 # during that switch invalidates it), not "already paused".
                 # Reopen fresh rather than leaving _is_audio_playing=False
                 # pointed at a channel that will also fail the next play().
-                if self._recover_audio_stream_after_device_switch():
+                if not pause_only and self._recover_audio_stream_after_device_switch():
                     self._is_audio_playing = True
                     self._audio_timer.Start(30)
                 else:
@@ -74,7 +109,7 @@ class AudioPlaybackMixin:
             # Same as the pause in _toggle_playback(): a paused sequence moves
             # no focus, so nothing it parked has a reason to stay unwritten.
             self._release_chain_held_repaints()
-        else:
+        elif not pause_only:
             try:
                 _ctrl.play()
             except Exception:
@@ -149,8 +184,9 @@ class AudioPlaybackMixin:
                 pass
         self._stop_audio()
 
+        voice_epoch = getattr(self, "_voice_playback_epoch", 0) if is_voice_message(msg) else None
         if os.path.isfile(file_path):
-            self._play_audio(msg_id, duration_seconds, file_path, audio_ext)
+            self._play_audio(msg_id, duration_seconds, file_path, audio_ext, voice_epoch=voice_epoch)
         else:
             if not getattr(self.main_window, "_wa_connected", False):
                 # Attempting the HTTP call while disconnected/still-connecting
@@ -170,6 +206,12 @@ class AudioPlaybackMixin:
             logging.info(f"[UI Audio Playback] File not found local, launching download thread. file_path={file_path}")
             self.main_window.output(self.main_window.i18n.t("downloading"))
             self._downloading_audio_ids.add(msg_id)
+            # Pressed as a virtual buffer key: "failed" must reach the other
+            # program as "downloading" did, though the key has returned by then.
+            if getattr(self.main_window, "_virtual_buffer_answering", False):
+                deliver = functools.partial(answer_as_buffer_key, self.main_window)
+            else:
+                deliver = _run
 
             def _download_and_play():
                 try:
@@ -194,7 +236,8 @@ class AudioPlaybackMixin:
                     logging.info(f"[UI Audio Playback] Finished download try. exists={exists}, size={size}")
                     if exists and size > 16:
                         wx.CallAfter(
-                            self._play_audio, msg_id, duration_seconds, file_path, audio_ext
+                            deliver, self._play_audio, msg_id, duration_seconds, file_path, audio_ext,
+                            voice_epoch=voice_epoch,
                         )
                     else:
                         # Download silently failed (timeout, expired CDN link,
@@ -202,7 +245,7 @@ class AudioPlaybackMixin:
                         # "baixando..." with no follow-up; tell them it failed
                         # instead of leaving that as the final word.
                         wx.CallAfter(
-                            self.main_window.output,
+                            deliver, self.main_window.output,
                             self.main_window.i18n.t(media_failure.failure_key(msg)),
                         )
                 finally:
@@ -306,7 +349,9 @@ class AudioPlaybackMixin:
             logging.info("[UI Audio Playback] stream failed (%s); BASS was re-initialised, retrying", first)
             return self._open_audio_stream_from_temp_file()
 
-    def _play_audio(self, msg_id, duration_seconds, file_path, audio_ext=".ogg"):
+    def _play_audio(self, msg_id, duration_seconds, file_path, audio_ext=".ogg", *, voice_epoch=None):
+        if voice_epoch is not None and voice_epoch != getattr(self, "_voice_playback_epoch", 0):
+            return
         if not os.path.isfile(file_path):
             self._announce_audio_failure()
             return
@@ -411,6 +456,7 @@ class AudioPlaybackMixin:
         # own; playback must be started on the Tempo wrapper instead.
         self._audio_stream_duration = int(duration_seconds)
         self._current_audio_id = msg_id
+        self._current_audio_is_voice = voice_epoch is not None
         self._audio_conv_jid   = (
             self.conversation.get("remoteJid", "") if self.conversation else ""
         )
@@ -595,7 +641,9 @@ class AudioPlaybackMixin:
                         # the hold is what catches it. See
                         # _release_chain_held_repaints().
                         self._hold_status_repaints_until_chain_ends()
-                    if finished_msg is not None:
+                    # A sticker's sound plays under the sticker's own id: its
+                    # end is no voice message played, and must send no receipt.
+                    if finished_msg is not None and finished_msg.get("messageType") != "stickerMessage":
                         self.main_window.mark_audio_message_played(
                             finished_msg,
                             # See mark_audio_message_played()'s own docstring:
@@ -714,6 +762,7 @@ class AudioPlaybackMixin:
         # gets silently dropped by being overwritten below.
         self._cancel_pending_chain_timers()
         self._pending_played_refresh_id = pending_played_msg_id
+        epoch = getattr(self, "_voice_playback_epoch", 0)
 
         def _flush_pending_played_refresh():
             pending = self._pending_played_refresh_id
@@ -784,6 +833,8 @@ class AudioPlaybackMixin:
             # direct caller of this method gets the same protection.
             self._hold_status_repaints_until_chain_ends()
             def _play_next():
+                if epoch != getattr(self, "_voice_playback_epoch", 0):
+                    return
                 snd = getattr(self.main_window, "audio_transition_next_sound", None)
                 if snd is not None:
                     try:
@@ -792,6 +843,8 @@ class AudioPlaybackMixin:
                         logging.exception(f"[UI Audio Chaining] Error playing audio_transition_next_sound: {e}")
 
                 def _start_audio():
+                    if epoch != getattr(self, "_voice_playback_epoch", 0):
+                        return
                     msg_id   = target_msg.get("key", {}).get("id", "")
                     duration = (
                         (target_msg.get("message") or {}).get("audioMessage") or {}
@@ -850,6 +903,8 @@ class AudioPlaybackMixin:
             self._release_chain_held_repaints()
             if getattr(self, "_is_in_audio_chain", False):
                 def _play_end():
+                    if epoch != getattr(self, "_voice_playback_epoch", 0):
+                        return
                     snd = getattr(self.main_window, "audio_transition_end_sound", None)
                     if snd is not None:
                         try:
@@ -896,7 +951,43 @@ class AudioPlaybackMixin:
             except Exception:
                 pass
         self.main_window.settings.setdefault("audio_playback", {})["audio_default_speed"] = speed
-        self.main_window.save_settings()
+        self.main_window._schedule_save_settings(delay=0.5)
+
+    def audio_progress_seconds(self):
+        """(position, length) in whole seconds of the voice message or video
+        now playing, or None when nothing is."""
+        if self._current_video_msg_id is not None and self._video_player.is_playing:
+            total = self._video_player.get_length_seconds()
+            if total > 0:
+                return int(self._video_player.get_position_seconds()), int(total)
+            return None
+        if self._audio_stream is None or self._audio_stream_duration <= 0:
+            return None
+        _ctrl = self._audio_tempo_ctrl if self._audio_tempo_ctrl is not None else self._audio_stream
+        length = _ctrl.get_length()
+        duration = int(self._audio_stream_duration)
+        if length <= 0:
+            return 0, duration
+        return int(_ctrl.get_position() / length * duration), duration
+
+    def audio_progress_spoken(self) -> str:
+        """The slider's accessible value: "1 minute and 40 seconds of 2 minutes
+        and 29 seconds" in the app's language, "" when nothing is playing."""
+        progress = self.audio_progress_seconds()
+        if progress is None:
+            return ""
+        i18n = self.main_window.i18n
+        return spoken_progress(progress[0], progress[1], i18n.t, i18n.language)
+
+    def _notify_audio_progress_changed(self):
+        """Tell the screen reader the slider's value changed (after a seek)."""
+        try:
+            wx.Accessible.NotifyEvent(
+                wx.ACC_EVENT_OBJECT_VALUECHANGE, self.audio_slider,
+                wx.OBJID_CLIENT, wx.ACC_SELF,
+            )
+        except Exception:
+            pass
 
     def on_audio_slider(self, event):
         if self._current_video_msg_id is not None and self._video_player.is_playing:
@@ -905,6 +996,7 @@ class AudioPlaybackMixin:
                 total = self._video_player.get_length()
                 if total > 0:
                     self._video_player.set_position(int(val / 1000 * total))
+                    self._notify_audio_progress_changed()
             except Exception:
                 pass
             return
@@ -924,6 +1016,7 @@ class AudioPlaybackMixin:
             val   = self.audio_slider.GetValue()
             total = _ctrl.get_length()
             _ctrl.set_position(int(val / 1000 * total))
+            self._notify_audio_progress_changed()
         except Exception:
             pass
 
@@ -956,6 +1049,7 @@ class AudioPlaybackMixin:
                     delta_bytes = -delta_bytes
                 new_pos = max(0, min(total - 1, pos + delta_bytes))
                 self._video_player.set_position(new_pos)
+                self._notify_audio_progress_changed()
                 return True
             except Exception:
                 return False
@@ -972,6 +1066,7 @@ class AudioPlaybackMixin:
                 delta_bytes = -delta_bytes
             new_pos = max(0, min(total - 1, pos + delta_bytes))
             _ctrl.set_position(new_pos)
+            self._notify_audio_progress_changed()
             return True
         except Exception:
             return False
@@ -1003,6 +1098,7 @@ class AudioPlaybackMixin:
                 if total <= 0:
                     return False
                 self._video_player.set_position(max(0, total - 1) if to_end else 0)
+                self._notify_audio_progress_changed()
                 return True
             except Exception:
                 return False
@@ -1014,6 +1110,7 @@ class AudioPlaybackMixin:
             if total <= 0:
                 return False
             _ctrl.set_position(max(0, total - 1) if to_end else 0)
+            self._notify_audio_progress_changed()
             return True
         except Exception:
             return False
@@ -1026,6 +1123,8 @@ class AudioPlaybackMixin:
         self.audio_progress_label.Show(progress)
         self.audio_slider.Show(progress)
         self.conversation_panel.Layout()
+        if progress:
+            self._notify_audio_progress_changed()
 
     def _hide_audio_controls(self):
         focused = wx.Window.FindFocus()

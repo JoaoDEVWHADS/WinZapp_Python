@@ -326,7 +326,7 @@ def test_the_offer_outlives_the_ring_for_a_long_group_call():
     p.remember("C1", "creator-1", 1700000000, group_offer_data())
     p.remember("C2", "creator-2", 1700000000 + calls.RING_TTL + 1)    # sweeps old rings
     assert p.creator_of("C1") is None
-    assert p.offer_of("C1") == {"groupJid": "1203@g.us", "isVideo": True}
+    assert p.offer_of("C1") == {"groupJid": "1203@g.us", "isVideo": True, "isMultiparty": True}
     p.forget("C1")
     assert p.offer_of("C1") is None
     p.remember("C3", "creator-3", 1700000000)
@@ -521,6 +521,23 @@ def test_record_finished_files_the_call_placed_here_as_mine(monkeypatch):
     assert (w["callOutcome"], w["callDuration"], w["isVideoCall"]) == ("Completed", 100, True)
 
 
+def test_record_finished_tells_the_phone_after_filing_the_call(monkeypatch):
+    order = []
+    monkeypatch.setattr(calls.system_messages, "store_and_emit",
+                        lambda s, chat, w, now: order.append("chat") or True)
+    monkeypatch.setattr(calls.call_log_sync, "publish",
+                        lambda s, info, outcome, duration: order.append(
+                            ("phone", outcome, duration)) or False)
+    s = N(me="5599@s.whatsapp.net", lid="7@lid", db=N(chat_exists=lambda jid: True))
+    assert calls.record_finished(s, finished(outgoing=True, activeAt=900.0), 1000)
+    assert order == ["chat", ("phone", "Completed", 100)]
+    # nothing filed in a chat (a broadcast peer): the phone still gets its record
+    order.clear()
+    assert not calls.record_finished(
+        s, finished(outgoing=True, activeAt=900.0, peer="status@broadcast"), 1000)
+    assert order == [("phone", "Completed", 100)]
+
+
 def test_record_finished_files_a_group_call_in_the_group(monkeypatch):
     stored = []
     monkeypatch.setattr(calls.system_messages, "store_and_emit",
@@ -602,3 +619,123 @@ def test_the_offer_of_another_device_only_becomes_a_call_to_join():
     assert media.away == ["OWN"]
     assert ongoing_calls.known(media).get("OWN")["chat"] == "5511888@c.us"
     calls.own_device_offer(N(call_media=None), data, jid("21", "lid"))     # no call layer
+
+
+def test_busy_call_does_not_register_a_second_offer_or_schedule_a_rejection(monkeypatch):
+    from neonize import events
+
+    now = 1700000001
+    handlers, emitted, ignored = {}, [], []
+    client = N(event=lambda event: lambda callback: handlers.setdefault(event, callback))
+    media = N(live_call=lambda: "", answered_here=lambda _: None, elsewhere=ignored.append)
+    session = N(name="test", emit=lambda key, value: emitted.append(key),
+                me="5511888@s.whatsapp.net", lid="", call_media=media)
+    monkeypatch.setattr(calls.time, "time", lambda: now)
+    timers = []
+    monkeypatch.setattr(calls.threading, "Timer", lambda *args: timers.append(args))
+    calls.register_events(client, session)
+    answered = meta("phone-call", creator=jid("5511999"))
+    setattr(answered, "from", jid("5511888"))
+    handlers[events.CallAcceptEv](client, N(basicCallMeta=answered))
+    handlers[events.CallOfferEv](client, offer(call_id="waiting"))
+
+    assert emitted == []
+    assert ignored == ["waiting"]
+    assert timers == []
+    assert session.ringing_calls.to_refuse({"callId": "waiting"}) == []
+    session.ringing_calls.forget("phone-call")
+    assert not session.ringing_calls.is_busy_elsewhere("waiting", now)
+
+
+def test_a_received_offer_hands_its_creator_to_both_call_layers(monkeypatch):
+    """The lobby query of a call that later becomes a group call names its
+    creator's device exactly as the offer did: the handler must pass it on."""
+    from neonize import events
+
+    now = 1700000001
+    handlers, offers, filed = {}, [], []
+    client = N(event=lambda event: lambda callback: handlers.setdefault(event, callback))
+    media = N(live_call=lambda: "", elsewhere=lambda _: None,
+              remember_offer=lambda data, creator="": offers.append((data["id"], creator)))
+    session = N(name="test", emit=lambda key, value: None,
+                me="5511888@s.whatsapp.net", lid="", call_media=media)
+    monkeypatch.setattr(calls.time, "time", lambda: now)
+    monkeypatch.setattr(calls.threading, "Timer", lambda *args: N(daemon=False, start=lambda: None))
+    monkeypatch.setattr(calls.ongoing_calls, "remember_offer",
+                        lambda m, call_id, creator, data: filed.append((call_id, creator)))
+    calls.register_events(client, session)
+    creator = N(User="77", Server="lid", Device=3)
+    handlers[events.CallOfferEv](client, offer(call_id="IN", creator=creator, ts=now))
+
+    assert offers == [("IN", "77:3@lid")]
+    assert filed == [("IN", creator)]
+
+
+def test_an_unconfirmed_outgoing_phone_call_expires_if_no_end_arrives():
+    pending = calls.Pending()
+    pending.remember_remote_call("phone", 1000, calls.RING_LIMIT)
+    assert not pending.is_busy_elsewhere("phone", 1001)
+    assert pending.is_busy_elsewhere("second", 1001)
+    assert not pending.is_busy_elsewhere("second", 1000 + calls.RING_LIMIT)
+
+
+def test_a_duplicate_offer_does_not_shorten_a_confirmed_remote_call():
+    pending = calls.Pending()
+    pending.remember_remote_call("phone", 1000)
+    pending.remember_remote_call("phone", 1001, calls.RING_LIMIT)
+    assert pending.is_busy_elsewhere("second", 1001 + calls.RING_LIMIT)
+def test_a_call_that_became_a_group_call_is_filed_with_its_people(monkeypatch):
+    """Both layers that file a call record name the people a group roster of
+    the call listed, as WhatsApp Web's callParticipants ([{participant}])."""
+    stored = []
+    monkeypatch.setattr(calls.system_messages, "store_and_emit",
+                        lambda s, chat, w, now: stored.append(w) or True)
+    monkeypatch.setattr(calls.call_log_sync, "publish", lambda *a: False)
+    s = N(me="5599@s.whatsapp.net", lid="", db=N(chat_exists=lambda jid: True))
+    people = ["5599@s.whatsapp.net", "5511@s.whatsapp.net", "7@lid"]
+    assert calls.record_finished(
+        s, finished(outgoing=True, activeAt=900.0, participants=people), 1000)
+    assert stored[0]["callParticipants"] == [
+        {"participant": "5599@c.us"}, {"participant": "5511@c.us"}, {"participant": "7@lid"}]
+
+    monkeypatch.setattr(calls, "call_chat", lambda db, meta, group: "5511@s.whatsapp.net")
+    s.call_media = N(participants_of=lambda call_id: people if call_id == "C1" else [])
+    assert calls.record_end(s, N(basicCallMeta=None), ended(), True, 1000,
+                            {"at": 640.0, "video": False})
+    assert [p["participant"] for p in stored[1]["callParticipants"]] == [
+        "5599@c.us", "5511@c.us", "7@lid"]
+
+
+def test_a_plain_call_record_lists_no_participants():
+    w = calls.system_messages.call_record(
+        call_id="C1", chat_w="5511@c.us", creator_w="5511@c.us", outcome="Missed",
+        video=False, ts=1)
+    assert "callParticipants" not in w
+
+
+def test_a_multiparty_call_without_a_known_group_is_not_filed_as_a_private_call(monkeypatch):
+    """A developers' group call, replayed after the app had been closed, was
+    recorded as a missed call in the caller's private chat (2026-12-01)."""
+    stored = []
+    monkeypatch.setattr(calls.system_messages, "store_and_emit",
+                        lambda s, chat, w, now: stored.append((chat, w)) or True)
+    s = N(me="5599@s.whatsapp.net", lid="", db=N(chat_exists=lambda jid: True))
+    e = end_of(reason="timeout")
+    p = calls.Pending()
+    offer_node = node("offer", {}, [node("group_info", {}, [node("user")])])
+    p.remember("C1", "creator-1", 1700000000, calls.offer_event(offer(offer_node), 1700000005))
+    offer_data = p.offer_of("C1")
+    assert offer_data["isMultiparty"]
+    data = calls.with_offer(calls.end_event(e, 1700000060), offer_data)
+    assert calls.group_unknown(offer_data, data)
+    assert not calls.record_end(s, e, data, True, 1700000060, offer=offer_data)
+    assert stored == []
+    # once the lobby named the group, the call goes to the group as before
+    assert p.set_group("C1", "1203@g.us")
+    named = calls.with_offer(calls.end_event(e, 1700000060), p.offer_of("C1"))
+    assert not calls.group_unknown(p.offer_of("C1"), named)
+    assert calls.record_end(s, e, named, True, 1700000060, offer=p.offer_of("C1"))
+    assert stored[0][0] == "1203@g.us"
+    # a one-to-one call, or a call nobody remembers, is filed as before
+    assert not calls.group_unknown(None, data)
+    assert not calls.group_unknown({"groupJid": "", "isVideo": False, "isMultiparty": False}, data)

@@ -101,6 +101,12 @@ NOT_BACKED_BY_SETTINGS = {
 #: trip; without the pair the box dropped out of that test entirely and was
 #: covered only by a stub. Each must still be a checkbox this file sees.
 WIRED_THROUGH_A_MODULE = {
+    "_persist_message_drafts_cb": (
+        ("user_interface", "persist_message_drafts"),
+        "the dialog reads and writes it through core.message_drafts.PERSIST_SETTING "
+        "(a constant, which this file's parse of literal keys cannot follow); "
+        "tests/test_message_drafts_persistence.py covers the setting itself"
+    ),
     "_transcription_detect_language_check": (
         (transcription_preferences.SECTION,
          transcription_preferences.SETTING_AUTO_DETECT_LANGUAGE),
@@ -164,12 +170,15 @@ _VALUE_GUARDS = ("bool", "emoticon_setting_enabled")
 
 
 def _unwrap_bool(node):
-    # A strict opt-in guard has the same settings source as bool(value),
-    # but rejects malformed stored values such as the string "false".
+    # Strict opt-in (is True) and opt-out (is not False) guards both
+    # retain the same settings source, including its fallback.
     if (isinstance(node, ast.Compare) and len(node.ops) == 1
-            and isinstance(node.ops[0], ast.Is) and len(node.comparators) == 1
+            and len(node.comparators) == 1
             and isinstance(node.comparators[0], ast.Constant)
-            and node.comparators[0].value is True):
+            and ((isinstance(node.ops[0], ast.Is)
+                  and node.comparators[0].value is True)
+                 or (isinstance(node.ops[0], ast.IsNot)
+                     and node.comparators[0].value is False))):
         return node.left
     if (
         isinstance(node, ast.Call)
@@ -349,7 +358,7 @@ def test_the_parse_finds_the_checkboxes_on_every_tab():
     assert len(constructed) == len(BOXES)
     pages = {info["page"] for info in BOXES.values()}
     for page in (
-        "_general_page", "_notifications_page", "_messages_page", "_chats_page", "_confirmations_page",
+        "_general_page", "_notifications_page", "_messages_page", "_chats_page", "_selection_page",
         "_accessibility_page", "_speech_page",
         "_conn_page", "_audio_devices_page", "_storage_page", "_audio_page",
         "_calls_page", "_profile_backup_page", "_reactions_page",

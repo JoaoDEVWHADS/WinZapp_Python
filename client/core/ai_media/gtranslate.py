@@ -16,6 +16,7 @@ This module is pure and wx-free: the caller owns threading, cancellation and
 the consent shown before anything is sent.
 """
 
+import re
 import time
 
 from .. import tls_trust
@@ -42,7 +43,7 @@ REQUEST_TIMEOUT = 30
 #: Target languages the dialog offers, as (code, i18n key) pairs. Codes are
 #: the ones the endpoint accepts; keys name the language in the app's own
 #: locale. The list is deliberately short — every entry is a string owed by
-#: nine locale catalogs.
+#: ten locale catalogs.
 TARGET_LANGUAGES = (
     ("es", "translate_lang_es"),
     ("pt", "translate_lang_pt"),
@@ -50,6 +51,7 @@ TARGET_LANGUAGES = (
     ("it", "translate_lang_it"),
     ("fr", "translate_lang_fr"),
     ("de", "translate_lang_de"),
+    ("cs", "translate_lang_cs"),
 )
 
 
@@ -112,12 +114,18 @@ def _translate_chunk(session, text, target, source):
     return translated, detected
 
 
+#: The shape of a language code the endpoint takes ("pt", "zh-CN", "ceb").
+_CODE = re.compile(r"[a-z]{2,3}(-[A-Za-z]{2,4})?")
+
+
 def translate_text(text, target, source="auto", session_factory=tls_trust.create_session,
-                   sleep=time.sleep, cancel_check=None):
+                   sleep=time.sleep, cancel_check=None, any_target=False):
     """Translate ``text`` into ``target``. Returns (translated, detected).
 
     ``cancel_check`` is a callable that raises to abort (the AI window's
     operation token); with it omitted the translation cannot be cancelled.
+    ``any_target`` lets message translation (core/text_translation/services.py)
+    ask for any language code, not only the AI window's short list.
     Raises DescriptionError with an existing ai_error_* category on any
     failure — safe keys only, never response bodies or the person's text.
     """
@@ -127,7 +135,9 @@ def translate_text(text, target, source="auto", session_factory=tls_trust.create
     if len(text) > MAX_TEXT_CHARS:
         raise DescriptionError("media_size")
     targets = [code for code, _key in TARGET_LANGUAGES]
-    if target not in targets:
+    if not (target in targets or (any_target and _CODE.fullmatch(str(target)))):
+        raise DescriptionError("request")
+    if source != "auto" and not _CODE.fullmatch(str(source)):
         raise DescriptionError("request")
     session = session_factory()
     parts = []

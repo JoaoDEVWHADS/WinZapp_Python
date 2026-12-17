@@ -9,6 +9,7 @@ import wx
 
 from app_paths import data_path, log_path
 from core import connection_engine as engines
+from core.type_ahead_controls import TypeAheadChoice
 
 
 def offered_engines(bridge_available: bool, current: str, other_account_running: bool = False) -> list:
@@ -23,12 +24,12 @@ def offered_engines(bridge_available: bool, current: str, other_account_running:
             if engines.can_choose(e, bridge_available, current)]
 
 
-def stored_settings(engine: str) -> dict:
+def stored_settings(engine: str, port=None) -> dict:
     """The ``connection`` settings that make ``engine`` the one the next start
     uses (what MainWindow._apply_engine_choice stores, without touching the
-    running process)."""
+    running process). *port* is the Neonize bridge's fixed port, when there is one."""
     changes = {"wpp_custom_api": engines.uses_custom_api(engine), "wpp_engine": engine}
-    fixed = engines.fixed_address(engine)
+    fixed = engines.fixed_address(engine, port)
     if fixed is not None:
         changes["wpp_server"], changes["wpp_ws_server"], changes["wpp_port"] = fixed
     return changes
@@ -41,7 +42,7 @@ def build_row(parent, sizer, i18n, offered, current):
         return None
     label = wx.StaticText(parent, label=i18n.t("connection_engine_label"))
     sizer.Add(label, 0, wx.LEFT | wx.TOP | wx.RIGHT, 10)
-    choice = wx.Choice(parent, choices=[i18n.t(engines.LABEL_KEYS[e]) for e in offered],
+    choice = TypeAheadChoice(parent, choices=[i18n.t(engines.LABEL_KEYS[e]) for e in offered],
                        name=i18n.t("connection_engine_label").replace("&", ""))
     choice.SetSelection(offered.index(current) if current in offered else 0)
     sizer.Add(choice, 0, wx.EXPAND | wx.ALL, 10)
@@ -53,7 +54,7 @@ def switch_and_restart(main_window, i18n, engine: str, restart) -> bool:
     failure the previous settings are back and the user was told."""
     connection = main_window.settings.setdefault("connection", {})
     previous = dict(connection)
-    connection.update(stored_settings(engine))
+    connection.update(stored_settings(engine, engines.neonize_port(main_window.settings)))
     main_window.save_settings()
     if restart(data_path("winzapp_restart.bat"), log_path("restart.log")):
         return True

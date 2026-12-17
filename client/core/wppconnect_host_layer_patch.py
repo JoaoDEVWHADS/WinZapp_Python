@@ -825,6 +825,23 @@ ORIGINAL_GET_QR_CODE = (
 )
 
 
+# wppconnect 2.4.7 (wa-js 4.8.5) rewrote getQrCode() to read the QR "WhatsApp
+# painted" from the page's [data-ref] canvas through WPP.conn.getQRCode(). That
+# is the page element this patch exists to avoid: WhatsApp Web also puts a
+# wa.me data-ref on the download banner, and the canvas is not the login code.
+# The upstream text is kept as a source this patch replaces, so a 2.4.7 tree is
+# not reported as DID NOT MATCH and still emits WPP.conn.getAuthCode()'s code.
+V247_ORIGINAL_GET_QR_CODE = (
+    "    async getQrCode() {\n"
+    "        // wa-js reads the QR WhatsApp painted, so the image matches the code\n"
+    "        const qr = await (0, helpers_1.evaluateAndReturn)(this.page, () => WPP.conn.getQRCode()).catch(() => null);\n"
+    "        if (!qr)\n"
+    "            return undefined;\n"
+    "        return { urlCode: qr.fullCode, base64Image: qr.base64Image };\n"
+    "    }\n"
+)
+
+
 # The first cut of the wa-js rewrite, before it logged the "no auth code yet"
 # case. Kept only so a machine patched from this branch mid-investigation is
 # upgraded rather than reported as DID NOT MATCH.
@@ -1738,9 +1755,28 @@ def patch_host_layer_source(content: str):
 
     # Neither method changed in 2.3.2, so both runtimes take the same text.
     content = _patch_qr_reads(content, notes)
+    content = _patch_post_link_reload(content, notes)
 
     ok = not any("DID NOT MATCH" in note for note in notes)
     return content, notes, ok
+
+
+def _carries_upstream_auth_probe_fix(content: str) -> bool:
+    """checkQrCode() as wppconnect 2.3.3+ ships it, also once
+    wppconnect_pairing_completion_patch.py has put its QR-link wait between
+    the probe and `this.isLogged = !needScan` — that runs after this check,
+    so the next launch sees its text, which must not read as DID NOT MATCH."""
+    from core import wppconnect_pairing_completion_patch as completion
+
+    for text in (MANAGED_V233_CHECK_QR_CODE, MANAGED_V235_CHECK_QR_CODE):
+        with_qr_link_wait = text.replace(
+            completion.ORIGINAL_CHECK_QR_CODE_AFTER_PROBE,
+            completion.PATCHED_CHECK_QR_CODE_AFTER_PROBE,
+            1,
+        )
+        if text in content or with_qr_link_wait in content:
+            return True
+    return False
 
 
 def _patch_managed_link_flow(content: str, notes: list) -> str:
@@ -1748,7 +1784,7 @@ def _patch_managed_link_flow(content: str, notes: list) -> str:
     starts it once. See the v9 entry in the module docstring."""
     if MANAGED_PATCHED_CHECK_QR_CODE in content:
         notes.append("checkQrCode: already carries the auth-probe fix.")
-    elif MANAGED_V233_CHECK_QR_CODE in content or MANAGED_V235_CHECK_QR_CODE in content:
+    elif _carries_upstream_auth_probe_fix(content):
         # Left as upstream ships it — see the v10 entry in the module
         # docstring. Recognised rather than ignored so this never reads as
         # DID NOT MATCH, which is the alarm meaning a pairing fix stopped
@@ -1928,7 +1964,12 @@ def _patch_legacy_link_flow(content: str, notes: list) -> str:
 def _patch_qr_reads(content: str, notes: list) -> str:
     """getQrCode() and waitForQrCodeScan(), which 2.3.2 left untouched — so
     the same text applies to both runtimes and neither branch above owns it."""
-    if PATCHED_V240_WAIT_FOR_QR_CODE_SCAN in content:
+    from core import wppconnect_pairing_completion_patch as completion
+
+    if (
+        PATCHED_V240_WAIT_FOR_QR_CODE_SCAN in content
+        or completion.PATCHED_WAIT_FOR_QR_CODE_SCAN in content
+    ):
         notes.append("waitForQrCodeScan: already retries a failed auth probe.")
     elif V240_ORIGINAL_WAIT_FOR_QR_CODE_SCAN in content:
         content = content.replace(
@@ -1982,6 +2023,13 @@ def _patch_qr_reads(content: str, notes: list) -> str:
             "getQrCode: upgraded — a missing auth code is now logged instead "
             "of returning silently."
         )
+    elif V247_ORIGINAL_GET_QR_CODE in content:
+        content = content.replace(V247_ORIGINAL_GET_QR_CODE, PATCHED_GET_QR_CODE, 1)
+        notes.append(
+            "getQrCode: patched — wppconnect 2.4.7 reads the page's [data-ref] "
+            "canvas through WPP.conn.getQRCode(); this keeps reading "
+            "WPP.conn.getAuthCode(), the real 2@... login code."
+        )
     elif ORIGINAL_GET_QR_CODE in content:
         content = content.replace(ORIGINAL_GET_QR_CODE, PATCHED_GET_QR_CODE, 1)
         notes.append(
@@ -1994,3 +2042,73 @@ def _patch_qr_reads(content: str, notes: list) -> str:
         notes.append("getQrCode: DID NOT MATCH the known source text — left untouched.")
 
     return content
+
+
+# --- After a pairing code is accepted (2026-11-23, macOS report) -----------
+# WhatsApp Web reloads its page right after the phone accepts a pairing code.
+# Two things then threw the login away before WhatsApp Web had saved it:
+#   1. waitForLogin() asked isAuthenticated() once, 200 ms after the scan wait
+#      ended. Mid-reload the probe throws, the answer was read as "failed"
+#      (qrReadError) and the browser was closed.
+#   2. The page-load hook called loginByCode() again on the reloaded page,
+#      which asked WhatsApp for a NEW code and discarded the pending login.
+# The phone showed "Logging in..." for about a minute and then a linked
+# device the computer no longer had.
+
+ORIGINAL_POST_SCAN_AUTH_CHECK = """            // Wait for interface update
+            await (0, sleep_1.sleep)(200);
+            authenticated = await (0, auth_1.isAuthenticated)(this.page).catch(() => null);
+            if (authenticated === null) {"""
+
+PATCHED_POST_SCAN_AUTH_CHECK = """            // Wait for interface update
+            await (0, sleep_1.sleep)(200);
+            authenticated = await (0, auth_1.isAuthenticated)(this.page).catch(() => null);
+            // WhatsApp Web reloads the page right after a successful link; until
+            // the new page is injected the probe throws (null). Wait it out
+            // instead of closing the browser before the login is saved.
+            for (let i = 0; authenticated === null && i < 120 && !this.page.isClosed(); i++) {
+                await this.waitForPageLoad().catch(() => null);
+                await (0, sleep_1.sleep)(500);
+                authenticated = await (0, auth_1.isAuthenticated)(this.page).catch(() => null);
+            }
+            if (authenticated === null) {"""
+
+ORIGINAL_RELOAD_LOGIN_BY_CODE = """            await this.loginByCode(this.options.phoneNumber).catch((error) => this.log('error', error));"""
+
+PATCHED_RELOAD_LOGIN_BY_CODE = """            // WhatsApp Web reloads to finish logging in once the phone accepts the
+            // pairing code, and asking for a new code on that page throws the
+            // login away. isLogged is often still false then: the scan wait's
+            // probe throws during the reload. So a reload while a code was on
+            // screen waits for the login first, and asks for a new code only if
+            // it never comes (the reload had another cause).
+            let wzLoggedIn = this.isLogged;
+            if (!wzLoggedIn && this.lastLinkCode != null) {
+                this.log('verbose', 'Page reloaded while a pairing code was shown; waiting for the login before asking for another.');
+                const wzLoad = this.pageLoadPromise;
+                for (let i = 0; i < 60 && !wzLoggedIn && !this.page.isClosed(); i++) {
+                    if (wzLoad !== this.pageLoadPromise) {
+                        return; // a newer page took over; its own load decides
+                    }
+                    wzLoggedIn = this.isLogged ||
+                        (await (0, auth_1.needsToScan)(this.page).catch(() => null)) === false;
+                    if (!wzLoggedIn) {
+                        await (0, sleep_1.sleep)(1000);
+                    }
+                }
+            }
+            if (wzLoggedIn) {
+                this.log('verbose', 'Pairing code already accepted; not requesting another on reload.');
+            }
+            else if (!this.page.isClosed()) {
+                await this.loginByCode(this.options.phoneNumber).catch((error) => this.log('error', error));
+            }"""
+
+
+def _patch_post_link_reload(content: str, notes: list) -> str:
+    """Keep the login WhatsApp Web finishes on the reload after a pairing, and
+    carry it on to the chats or to an error the pairing dialog hears. The
+    texts above are v1, shipped; v2 and the rest of it live in
+    wppconnect_pairing_completion_patch.py, which upgrades them."""
+    from core import wppconnect_pairing_completion_patch as completion
+
+    return completion.patch_pairing_completion(content, notes)

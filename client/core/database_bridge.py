@@ -9,7 +9,7 @@ Design
 A dedicated asyncio event loop runs in a background daemon thread.  Every
 DatabaseManager call is dispatched to that loop via
 ``asyncio.run_coroutine_threadsafe()`` and blocked on from the caller's
-thread, except the explicitly queued presence-name snapshots. This gives us:
+thread, except explicitly queued presence names and UI event updates. This gives us:
 
 - A single serialised SQLite connection (no thread-safety hacks).
 - Clean async code inside DatabaseManager.
@@ -35,6 +35,8 @@ from typing import Any
 
 from core.database import DatabaseManager
 from core.latest_metadata import LatestMetadataWrite
+from core.event_writes import EventWritesMixin
+from core.message_drafts import METADATA_KEY
 
 log = logging.getLogger(__name__)
 
@@ -86,7 +88,7 @@ class DatabaseBridgeTimeout(RuntimeError):
     """
 
 
-class DatabaseBridge:
+class DatabaseBridge(EventWritesMixin):
     """Synchronous wrapper around the async DatabaseManager.
 
     Parameters
@@ -133,6 +135,11 @@ class DatabaseBridge:
         )
         self._presence_names = LatestMetadataWrite(
             lambda value: self._db.set_metadata_json("presence_pushname_map", value))
+        # Unsent message drafts (core/message_drafts.py): one sealed token,
+        # written the same way, so typing never waits for SQLite.
+        self._drafts = LatestMetadataWrite(
+            lambda value: self._db.set_metadata(METADATA_KEY, value["token"]))
+        self._init_event_writes()
 
     # ── Loop management ──────────────────────────────────────────────────────
 
@@ -257,7 +264,9 @@ class DatabaseBridge:
     async def _close_database(self):
         # Keep the existing bounded close wait, but never close/reopen the
         # connection ahead of an accepted name snapshot that is still running.
+        await self._event_writes.flush()
         await self._presence_names.flush()
+        await self._drafts.flush()
         await self._db.close()
 
     # ── Full-state save (replacement for save_data) ───────────────────────────
@@ -279,13 +288,20 @@ class DatabaseBridge:
         """
         def operation():
             return self._db.import_from_dict(data, clear_first=clear_first, clear_metadata=clear_metadata)
-        coro = (self._presence_names.reset(operation) if clear_first and clear_metadata
-                else operation())
+        reset_operation = (lambda: self._reset_metadata_writers(operation)) if clear_metadata else operation
+        coro = self._event_writes.reset(reset_operation) if clear_first else operation()
         self._call(coro, timeout=_BULK_CALL_TIMEOUT)
 
     def clear_all(self) -> None:
         """Delete all records from every table."""
-        self._call(self._presence_names.reset(self._db.clear_all), timeout=_BULK_CALL_TIMEOUT)
+        self._call(self._event_writes.reset(
+            lambda: self._reset_metadata_writers(self._db.clear_all)), timeout=_BULK_CALL_TIMEOUT)
+
+    def _reset_metadata_writers(self, operation):
+        """Run a wipe of system_metadata behind both queued writers, so neither
+        a push-name snapshot nor a draft token accepted earlier lands after it
+        and brings the previous account's data back."""
+        return self._presence_names.reset(lambda: self._drafts.reset(operation))
 
     # ── Delegated read methods ────────────────────────────────────────────────
 
@@ -310,8 +326,17 @@ class DatabaseBridge:
     def get_call_logs(self, limit: int = 1000) -> list[tuple[str, dict]]:
         return self._call(self._db.get_call_logs(limit))
 
-    def get_starred_messages(self, limit: int = 2000) -> list[tuple[str, dict]]:
-        return self._call(self._db.get_starred_messages(limit), timeout=_BULK_CALL_TIMEOUT)
+    def get_starred_messages(self, limit: int = 2000, remote_jids=None) -> list[tuple[str, dict]]:
+        return self._call(self._db.get_starred_messages(limit, remote_jids),
+                          timeout=_BULK_CALL_TIMEOUT)
+
+    def get_message_rows_page(self, before_rowid, limit: int, remote_jid: str = "") -> list:
+        return self._call(self._db.get_message_rows_page(before_rowid, limit, remote_jid))
+
+    def decrypt_message_json(self, token: str):
+        """One stored row's message, decrypted on the calling thread (Fernet
+        is stateless; no event-loop round trip per row of a history scan)."""
+        return self._db._decrypt_json(token)
 
     def get_message_count(self, remote_jid: str) -> int:
         return self._call(self._db.get_message_count(remote_jid))
@@ -359,6 +384,12 @@ class DatabaseBridge:
     def insert_message(self, remote_jid: str, msg: dict) -> None:
         return self._call(self._db.insert_message(remote_jid, msg))
 
+    def persist_revoked_message(self, remote_jid: str, msg: dict, aliases=()) -> None:
+        """The tombstone over every stored row of the message (core/revoked_rows.py)."""
+        from core.revoked_rows import persist_revoked_message, revoke_candidate_jids
+        jids = revoke_candidate_jids(self._db, remote_jid, aliases)
+        return self._call(persist_revoked_message(self._db, jids, msg))
+
     def insert_messages_batch(
         self, remote_jid: str, msgs: list[dict]
     ) -> None:
@@ -390,10 +421,12 @@ class DatabaseBridge:
         )
 
     def delete_message_transcription(
-        self, remote_jids, message_id: str, deleted_at: float
+        self, remote_jids, message_id: str, deleted_at: float, description=None
     ) -> bool:
         return self._call(
-            self._db.delete_message_transcription(remote_jids, message_id, deleted_at)
+            self._db.delete_message_transcription(
+                remote_jids, message_id, deleted_at, description
+            )
         )
 
     def clear_model_transcriptions(
@@ -419,6 +452,11 @@ class DatabaseBridge:
     def merge_or_rename_chat(self, old_jid: str, new_jid: str) -> None:
         return self._call(self._db.merge_or_rename_chat(old_jid, new_jid))
 
+    def return_misfiled_group_messages(self) -> tuple:
+        """Rows a 1:1 chat holds that belong to an old-style group (#976)."""
+        from core.misfiled_group_repair import return_to_groups
+        return self._call(return_to_groups(self._db), timeout=120)
+
 
     def has_message(self, remote_jid: str, message_id: str) -> bool:
         return self._call(self._db.has_message(remote_jid, message_id))
@@ -436,7 +474,10 @@ class DatabaseBridge:
         return self._call(self._db.upsert_contact(jid, data))
 
     def upsert_contacts_batch(self, contacts: dict[str, dict]) -> None:
-        return self._call(self._db.upsert_contacts_batch(contacts))
+        # A batch can be the whole address book (thousands of rows, one
+        # statement each), so it gets the bulk bound, like upsert_chats_batch.
+        return self._call(self._db.upsert_contacts_batch(contacts),
+                          timeout=_BULK_CALL_TIMEOUT)
 
     def set_lid_mapping(self, lid_jid: str, phone_jid: str) -> None:
         return self._call(self._db.set_lid_mapping(lid_jid, phone_jid))
@@ -518,6 +559,35 @@ class DatabaseBridge:
     async def _write_presence_names(self, lease):
         try:
             await self._presence_names.run(lease)
+        finally:
+            self._presence_write_finished()
+
+    def queue_message_drafts(self, token: str) -> None:
+        """Admit the sealed drafts token ("" = none) without waiting for
+        SQLite; the latest one wins. Same admission and close accounting as
+        queue_presence_names()."""
+        with self._state_lock:
+            if self._closing:
+                raise DatabaseBridgeClosed("DatabaseBridge is closing")
+            if not self._thread.is_alive():
+                raise DatabaseBridgeTimeout("db-asyncio thread is not running")
+            lease = self._drafts.offer({"token": token})
+            if lease is None:
+                return
+            self._inflight += 1
+            self._inflight_drained.clear()
+        coro = self._write_message_drafts(lease)
+        try:
+            asyncio.run_coroutine_threadsafe(coro, self._loop)
+        except Exception:
+            coro.close()
+            self._drafts.abort_start(lease)
+            self._presence_write_finished()
+            raise
+
+    async def _write_message_drafts(self, lease):
+        try:
+            await self._drafts.run(lease)
         finally:
             self._presence_write_finished()
 

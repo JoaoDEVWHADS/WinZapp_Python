@@ -54,7 +54,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           # uv itself, pinned like every action: "latest" would let a release
           # build change toolchains on the day uv ships.
@@ -142,13 +142,13 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Set up Go ${{ env.GO_VERSION }}
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
       - name: Set up MSYS2 (64-bit GCC for cgo)
-        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
           update: false
@@ -158,8 +158,18 @@ jobs:
         shell: msys2 {0}
         run: echo "$(cygpath -w /ucrt64/bin)" >> "$GITHUB_PATH"
 
+      - name: Prepare pinned Rust for NetEq
+        run: rustup toolchain install 1.91.1-x86_64-pc-windows-msvc --profile minimal
+
       - name: Build WinZapp's neonize (the one the bridge runs)
         run: python neonize_bridge/build_neonize.py all
+
+      - name: Test NetEq native playout
+        env:
+          CARGO_TARGET_DIR: neonize_bridge/neonize_build/neteq-target
+          CARGO_BUILD_JOBS: "1"
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo +1.91.1-x86_64-pc-windows-msvc test --locked --manifest-path native/call_neteq/Cargo.toml --target x86_64-pc-windows-msvc
 
       - name: Run synthetic native call-audio regressions
         env:
@@ -168,11 +178,22 @@ jobs:
           Push-Location neonize_bridge/neonize_build/neonize/goneonize
           go test -p 1 -count=1 calls_pcm.go calls_audio_format.go calls_pcm_test.go calls_audio_format_test.go
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -p 1 -count=1 calls_pcm_resample.go calls_pcm_resample_test.go
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -p 1 -count=1 mediaretry_decrypt.go mediaretry_decrypt_test.go
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           Push-Location neonize_bridge/neonize_build/meowcaller
           go test -p 1 -count=1 -run 'Test(PCM48|NegotiatedCall|OpusCall|LateCallCodec|AudioReorder|OpusTimestamp|ReceiveAudio|ConfigureCodec|Participant|AudioPlayout|MediaPipeline)' .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # meowcaller patches 0026-0034: adding someone to a call (the device
+          # already in it is not rung again; an invite counts only once the
+          # server acked it), joining a call link and the group update that follows its ACK,
+          # a server error to a video state stanza (our video stops, not the call),
+          # a group call's dead relay channel is replaced (the unknown payload types are counted)
+          go test -p 1 -count=1 -run 'Test(TheInviteRoster|ThePhoneThatAnswers|AnAnswererThat|APreaccept|ALatePreaccept|AnAcceptWith|AGroupInvite|AGroupCallInvites|AnInviteWithout|AOneToOneCall|ACallWithAGroupUpdate|RingingSomeone|AnInviteTheServer|AnAckWithout|JoiningACallLink|AJoinThatWaits|TheGroupUpdateAfterTheJoinAck|AGroupUpdateOfTheHeld|AKeyAlreadyHeld|AServerErrorTo|TheVideoStateIDs|TheRelayReconnect|RelayReconnect|ReconnectGroupRelay|SwitchableRelayResumes|UnknownPayloadTypes|AVideoStateThat|AGroupCallVideoState)' .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -p 1 -count=1 -run 'Test(CallLinkHeartbeat|TheCapturedLinkJoinAck|AGuestInTheWaitingRoom)' ./signaling
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           # whatsmeow patches 0010 (the status recipients go by number: a LID

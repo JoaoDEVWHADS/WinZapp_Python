@@ -11,6 +11,7 @@ import time
 import wx
 from ui.dialogs.emoji_picker import choose_reaction_emoji, skin_tone_step
 from core.reaction_shortcuts import (
+    quick_reaction_at,
     quick_reactions,
     reaction_to_send,
     remember_reaction,
@@ -110,8 +111,9 @@ class ReactionsMixin:
                     if toned is not None:
                         emojis[idx] = toned
                         emoji_list.SetItem(idx, 0, toned)
-                        # The screen reader names the emoji, tone included.
-                        self.main_window.output(toned, interrupt=True)
+                        # No explicit speech: the changed focused row is
+                        # already read by the screen reader, tone included;
+                        # speaking it too read it twice (issue 1163).
                         return
             event.Skip()
 
@@ -158,6 +160,27 @@ class ReactionsMixin:
                 daemon=True,
             ).start()
 
+    def _on_accel_quick_reaction(self, digit):
+        """Quick-reaction shortcut (issue #852): react to the focused message
+        with the row of Settings > Reactions at that position (digit 1..9, 0
+        the tenth). Sending the reaction already sent removes it, as in the
+        picker."""
+        if not self.conversation:
+            return
+        index = self.messages_list.GetFirstSelected()
+        if index < 0 or index >= len(self._sorted_messages):
+            return
+        msg = self._sorted_messages[index]
+        if self._is_separator(msg) or self._reject_system_event_action(msg):
+            return
+        msg_id = (msg.get("key") or {}).get("id", "")
+        if not msg_id:
+            return
+        reactions = self.main_window.settings.get("reactions", {})
+        chosen = quick_reaction_at(reactions.get("quick_reaction_slots"), digit)
+        current = (self._reaction_map.get(msg_id) or {}).get(self._SELF_REACTOR_KEY, "")
+        self._send_reaction(msg, reaction_to_send(chosen, current))
+
     _SELF_REACTOR_KEY = "_me_"
 
     def _reactor_key_from_msg(self, msg: dict) -> str:
@@ -196,7 +219,7 @@ class ReactionsMixin:
             # suppressed in on_messages_upsert to avoid double-counting.
             wx.CallAfter(self._on_own_reaction_sent, jid, msg_key, emoji)
 
-    def apply_incoming_reaction(self, remote_jid: str, msg: dict):
+    def apply_incoming_reaction(self, remote_jid: str, msg: dict) -> "dict | None":
         """Apply a reactionMessage that just arrived over the WebSocket.
 
         Persisting is unconditional; only the live redraw is conditional on
@@ -222,7 +245,7 @@ class ReactionsMixin:
         orig_id    = (reaction.get("key") or {}).get("id", "")
         sender_key = self._reactor_key_from_msg(msg)
         if not orig_id or not sender_key:
-            return
+            return None
 
         if self._matches_open_conversation(remote_jid):
             per_msg = self._reaction_map.setdefault(orig_id, {})
@@ -256,7 +279,7 @@ class ReactionsMixin:
         # or _schedule_set_chats() here — main.py's on_new_message() already
         # calls both for every reaction from someone else.
         own_key = msg.get("key", {}) or {}
-        self._persist_reaction_record(
+        return self._persist_reaction_record(
             remote_jid, orig_id, reaction.get("key") or {}, sender_key,
             bool(own_key.get("fromMe")), emoji,
             participant=own_key.get("participant", ""),
@@ -333,7 +356,7 @@ class ReactionsMixin:
         else:
             records.append(reaction_record)
         try:
-            self.main_window.db.insert_message(jid, reaction_record)
+            self.main_window.db.queue_message(jid, reaction_record)
         except Exception:
             logging.exception("[conversations] insert reaction failed")
         return reaction_record

@@ -142,11 +142,15 @@ class TestEnsureTerms:
         assert not window.ensure_meta_ai_terms(META_AI)
         assert window.accepts == 0
 
-    def test_a_failed_acceptance_says_so_and_does_not_send(self, dialog):
+    def test_an_unconfirmed_acceptance_still_sends_and_is_not_asked_again(self, dialog):
+        # #991: an account that already accepted on the phone can read back as
+        # "not accepted" forever; blocking the send left those users stuck.
         window = _Window(STATE_NOT_ACCEPTED, accept_ok=False)
-        assert not window.ensure_meta_ai_terms(META_AI)
-        assert dialog.boxes and dialog.boxes[0][0] == "meta_ai_terms_failed"
+        assert window.ensure_meta_ai_terms(META_AI)
+        assert not dialog.boxes
         assert not getattr(window, "_meta_ai_terms_accepted", False)
+        assert window.ensure_meta_ai_terms(META_AI)
+        assert dialog.created == 1 and window.accepts == 1
 
 
 class _Field:
@@ -244,8 +248,27 @@ class TestRichResponseText:
     def test_several_blocks_are_separated(self):
         raw = _rich_reply(richResponse={"fragments": [
             {"type": "Text", "text": "um"}, {"type": "Code", "code": "x"},
-            {"type": "Text", "text": "dois"}]})
+            {"type": "Text", "text": "dois"}]}, unifiedResponse=None)
         assert rich_response_text(raw) == "um\n\ndois"
+
+    def test_the_fuller_unified_text_beats_partial_fragments(self):
+        # Issue #1122: the fragments held only the first words of the reply.
+        raw = _rich_reply(richResponse={"fragments": [
+            {"type": "Text", "text": REPLY[:30]}]})
+        assert rich_response_text(raw) == REPLY
+
+    def test_a_finished_formatted_reply_keeps_its_plain_fragments(self):
+        plain = "Titulo\n\nUm texto com negrito aqui."
+        raw = _rich_reply(
+            richResponse={"fragments": [{"type": "Text", "text": plain}]},
+            unifiedResponse={"sections": [{"view_model": {"primitive": {
+                "text": "## Titulo\n\nUm texto com **negrito** aqui."}}}]})
+        assert rich_response_text(raw) == plain
+
+    def test_the_reply_is_flagged_even_in_a_persona_chat(self):
+        raw = _rich_reply(**{"from": "999111@lid"})
+        out = _Normalizer()._normalize_wpp_message(raw)
+        assert out["_rich_reply"] is True
 
     def test_the_unified_layout_is_the_fallback(self):
         assert rich_response_text(_rich_reply(richResponse=None)) == REPLY
@@ -285,6 +308,9 @@ class _Editor:
     def _schedule_set_chats(self):
         pass
 
+    def _maybe_notify_edit(self, remote_jid, record):
+        pass
+
     def _apply_remote_revoke(self, existing, incoming, remote_jid):
         return False
 
@@ -319,9 +345,16 @@ class TestStreamedReplyCompletes:
     def test_an_ordinary_message_is_still_an_edit(self):
         editor = _Editor()
         existing = _stored("conversation", {"conversation": "antes"})
-        editor._apply_possible_edit(existing, _arrived("depois"), META_AI)
+        editor._apply_possible_edit(existing, _arrived("depois"), "5511999999999@s.whatsapp.net")
         assert existing["message"] == {"conversation": "depois"}
         assert existing["_edited"] is True
+
+    def test_a_bot_edit_in_the_meta_ai_chat_is_not_marked_edited(self):
+        editor = _Editor()
+        existing = _stored("conversation", {"conversation": "antes"})
+        editor._apply_possible_edit(existing, _arrived("depois"), META_AI)
+        assert existing["message"] == {"conversation": "depois"}
+        assert "_edited" not in existing
 
 
 class TestUnknownStateIsNotReprobedEveryMessage:

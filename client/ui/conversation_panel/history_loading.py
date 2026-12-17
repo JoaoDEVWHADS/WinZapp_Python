@@ -8,7 +8,9 @@ ConversationsPanel.__init__/init_UI is available here.
 import logging
 import threading
 import wx
+from core.page_size import messages_page_size
 from core.utils import history_window
+from ui.conversation_panel.message_rows import announce_row_focus
 from main_window import history_boundary
 
 
@@ -256,16 +258,14 @@ class HistoryLoadingMixin:
 
     def _load_older_messages(self):
         """Load older messages from the local database, or fall back to the server if none remain locally."""
-        if not self.conversation or not self._all_sorted_messages:
-            logging.info(f"[_load_older_messages] Aborting: conversation={self.conversation is not None}, all_sorted={len(self._all_sorted_messages) if self._all_sorted_messages else 0}")
+        if not self.conversation:
+            logging.info("[_load_older_messages] Aborting: conversation=False")
             return
 
         self._is_loading_more = True
         try:
             remote_jid = self.conversation.get("remoteJid", "")
-            limit = int(
-                self.main_window.settings.get("user_interface", {}).get("messages_page_size", 200)
-            )
+            limit = messages_page_size(self.main_window.settings)
             # Count separator objects to get the actual database message count currently in memory.
             extra_pins = getattr(self, "_pinned_extra_history_ids", set())
             loaded_db_count = sum(
@@ -319,9 +319,10 @@ class HistoryLoadingMixin:
                                 
                             self._sync_message_rows(_old_rows, self._sorted_messages)
 
-                            self.messages_list.Focus(n_new)
-                            self.messages_list.Select(n_new, True)
-                            self.messages_list.EnsureVisible(n_new)
+                            focus_idx = n_new if old_count > 0 else max(0, len(self._sorted_messages) - 1)
+                            self.messages_list.Focus(focus_idx)
+                            self.messages_list.Select(focus_idx, True)
+                            self.messages_list.EnsureVisible(focus_idx)
                             self._is_loading_more = False
                             return
                         else:
@@ -337,8 +338,8 @@ class HistoryLoadingMixin:
 
     def _load_older_messages_from_server(self):
         """Fetch older messages from server when the beginning of local history is reached."""
-        if not self.conversation or not self._all_sorted_messages:
-            logging.info(f"[_load_older_messages_from_server] Aborting: conversation={self.conversation is not None}, all_sorted={len(self._all_sorted_messages) if self._all_sorted_messages else 0}")
+        if not self.conversation:
+            logging.info("[_load_older_messages_from_server] Aborting: conversation=False")
             self._is_loading_more = False
             return
         
@@ -349,30 +350,32 @@ class HistoryLoadingMixin:
             self._is_loading_more = False
             return
         
-        # A duplicate-only page still advances the server cursor. Prefer that
-        # cursor on the next attempt so we do not request the same 200 rows.
-        oldest_msg = self._server_history_anchor.get(phone_jid)
-        if oldest_msg is None:
-            # Get oldest non-separator and non-pending message ID
-            for m in self._all_sorted_messages:
-                if m.get("_type") == "unread_separator":
-                    continue
-                m_id = m.get("key", {}).get("id", "")
-                # Skip local pending/virtual messages (UUIDs contain hyphens or start with 'pending-')
-                if m.get("_local_pending") or m_id.startswith("pending-") or "-" in m_id:
-                    continue
-                oldest_msg = m
-                break
+        oldest_msg = None
+        if self._all_sorted_messages:
+            # A duplicate-only page still advances the server cursor. Prefer that
+            # cursor on the next attempt so we do not request the same 200 rows.
+            oldest_msg = self._server_history_anchor.get(phone_jid)
+            if oldest_msg is None:
+                # Get oldest non-separator and non-pending message ID
+                for m in self._all_sorted_messages:
+                    if m.get("_type") == "unread_separator":
+                        continue
+                    m_id = m.get("key", {}).get("id", "")
+                    # Skip local pending/virtual messages (UUIDs contain hyphens or start with 'pending-')
+                    if m.get("_local_pending") or m_id.startswith("pending-") or "-" in m_id:
+                        continue
+                    oldest_msg = m
+                    break
 
-        if oldest_msg is None:
-            # Fallback to the first message if all are pending/separators
-            oldest_msg = self._all_sorted_messages[0]
+            if oldest_msg is None:
+                # Fallback to the first message if all are pending/separators
+                oldest_msg = self._all_sorted_messages[0]
 
-        oldest_id = oldest_msg.get("key", {}).get("id", "")
-        logging.info(f"[_load_older_messages_from_server] oldest_id={oldest_id}")
-        if not oldest_id:
-            self._is_loading_more = False
-            return
+            oldest_id = oldest_msg.get("key", {}).get("id", "")
+            logging.info(f"[_load_older_messages_from_server] oldest_id={oldest_id}")
+            if not oldest_id:
+                self._is_loading_more = False
+                return
 
         self._is_loading_more = True
         
@@ -452,6 +455,7 @@ class HistoryLoadingMixin:
         except Exception:
             pass
             
+        refocus_idx = None
         self.messages_list.Freeze()
         try:
             _old_rows = list(self._sorted_messages)
@@ -493,11 +497,18 @@ class HistoryLoadingMixin:
 
             self._sync_message_rows(_old_rows, self._sorted_messages)
 
-            self.messages_list.Focus(n_new)
-            self.messages_list.Select(n_new, True)
-            self.messages_list.EnsureVisible(n_new)
+            focus_idx = n_new if old_count > 0 else max(0, len(self._sorted_messages) - 1)
+            self.messages_list.Focus(focus_idx)
+            self.messages_list.Select(focus_idx, True)
+            self.messages_list.EnsureVisible(focus_idx)
+            refocus_idx = focus_idx
         finally:
             self.messages_list.Thaw()
+        # Inserting rows at index 0 already moved the native focus to
+        # focus_idx, so Focus() above changed nothing and raised no event:
+        # NVDA kept the stale object of the old first row (issue 1093).
+        if refocus_idx is not None:
+            announce_row_focus(self.messages_list, refocus_idx)
 
 
     def _load_more_messages(self):
@@ -505,9 +516,7 @@ class HistoryLoadingMixin:
         self._is_loading_more = True
         self.messages_list.Freeze()
         try:
-            limit = int(
-                self.main_window.settings.get("user_interface", {}).get("messages_page_size", 200)
-            )
+            limit = messages_page_size(self.main_window.settings)
             new_start = max(0, self._messages_offset - limit)
             new_msgs  = self._all_sorted_messages[new_start:self._messages_offset]
             if not new_msgs:

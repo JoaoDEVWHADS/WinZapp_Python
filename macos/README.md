@@ -27,6 +27,7 @@ and adapts WinZapp's UI to how Mac apps and VoiceOver behave:
 | `launch_mac.py` | Ends wxWidgets 3.2's launch wait as soon as macOS finishes launching (it otherwise idles inside `wx.App()` until an unrelated event arrives, the fix wxWidgets 3.3.2 made) and logs `[STARTUP_TIMING] wx.App:` lines for each phase of `wx.App()`. |
 | `lifecycle_mac.py` | Closing the window keeps WinZapp running (it still receives messages); the Dock icon brings it back; quitting leaves the Dock immediately. |
 | `server_mac.py` | Stops the Node server on quit (the Mac equivalent of `taskkill /F /T`). |
+| `restart_mac.py` | Choosing another connection engine in the pairing dialog restarts WinZapp: a detached `/bin/sh` waits for the running process to end (bounded) and opens the same app bundle again by its path (`open -n`), with the same account arguments, instead of upstream's Windows batch file. |
 | `paths_mac.py` | Data and the paired session live in `~/Library/Application Support/WinZapp`; the app installs its bundled server runtime there at launch, after an update in a single APFS clone; the browser WhatsApp runs in (`api/.cache`) is carried over, minus versions the new runtime no longer pins, and the old runtime is deleted in the background. |
 | `sound_mac.py`, `audio_mac.py` | Universal BASS dylibs and the Opus plugin; bundled ffmpeg; the microphone recovers when CoreAudio restarts. |
 | `spell_mac.py`, `camera_mac.py`, `hotkey_mac.py`, `platform_mac.py` | Spell checking with the Mac's dictionaries, the camera through AVFoundation, the global hotkey through Carbon's RegisterEventHotKey (no Accessibility permission), Show in Finder, macOS region and language. |
@@ -39,7 +40,8 @@ and adapts WinZapp's UI to how Mac apps and VoiceOver behave:
 
 ## Building
 
-Needs Python 3.13 and Homebrew's PortAudio (`brew install portaudio`).
+Needs Python 3.13, Homebrew's PortAudio (`brew install portaudio`) and Go
+(`brew install go`, at least the version neonize's `go.mod` asks).
 
     python3 macos/build_app.py --zip
 
@@ -54,6 +56,18 @@ packages a Windows end-user install keeps, cut down to what `dist/` and
 their imports no longer resolves), about a third of the files: fewer to
 unpack when an update installs, and to copy at the first launch after it. `.github/workflows/build-macos.yml`
 does this for both architectures on pull requests that touch the Mac build.
+
+The app also carries the Neonize engine: `macos/bridge_bundle.py` freezes the
+Neonize bridge (`neonize_bridge/`, with neonize's
+`neonize-darwin-<arch>.dylib` compiled from source, hence Go) into
+`Contents/Resources/neonize_bridge`, and the signing gives it the same
+entitlements as Node. The freeze runs in a child process while the app's own
+steps run, so it adds little to the build's time; its output is in
+`macos/build/bridge.log`. It runs from inside the app and keeps its sessions in
+Application Support (`data/global/neonize_bridge/`). `--no-bridge` builds
+without it (WPPConnect only, no Go needed). libmagic is not bundled: without
+Homebrew's, the bridge takes mimetypes from the file signature. A release
+workflow that builds the app needs `actions/setup-go` before `build_app.py`.
 
 Development run without building: `python3 macos/launcher.py`.
 

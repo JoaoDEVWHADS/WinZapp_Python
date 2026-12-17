@@ -115,7 +115,8 @@ class SendingMixin:
         """
         if not is_meta_ai_jid(remote_jid):
             return True
-        if getattr(self, "_meta_ai_terms_accepted", False):
+        if (getattr(self, "_meta_ai_terms_accepted", False)
+                or getattr(self, "_meta_ai_terms_unconfirmed", False)):
             return True
         # A probe that could not answer costs up to 8 s on the UI thread; do
         # not repeat it on every message while the session is wedged.
@@ -137,12 +138,15 @@ class SendingMixin:
         if not agreed:
             return False
         if not self.accept_meta_ai_terms():
-            wx.MessageBox(
-                self.i18n.t("meta_ai_terms_failed"),
-                self.i18n.t("meta_ai_terms_title"),
-                wx.OK | wx.ICON_ERROR,
-            )
-            return False
+            # The user agreed, but WhatsApp's read-back never showed the notice
+            # as accepted. That is also what an account that already accepted
+            # on the phone looks like (#991), so a stuck read must not block
+            # the send: WhatsApp is the judge, and a real refusal comes back
+            # as the clear "terms probably not accepted" send error. Not asked
+            # again this session.
+            logging.warning("[meta_ai] acceptance not confirmed; sending anyway")
+            self._meta_ai_terms_unconfirmed = True
+            return True
         self._meta_ai_terms_accepted = True
         return True
 
@@ -213,6 +217,7 @@ class SendingMixin:
                 self._neonize_calls = details.get("calls") is True
                 self._neonize_video_calls = details.get("videoCalls") is True
                 self._neonize_group_calls = details.get("groupCalls") is True
+                self._neonize_call_links = details.get("callLinks") is True
                 self._channel_post_kinds = channel_post_kinds(details)
                 wx.CallAfter(refresh_call_controls, self)
                 if details.get("compatible") is True:
@@ -1229,6 +1234,10 @@ class SendingMixin:
                 os.unlink(audio_path)
             except Exception:
                 pass
+            # A note re-sent from the kept-pending state also keeps an
+            # encrypted copy for a later manual retry; delivered, it is done.
+            from ui.conversation_panel.media_paths import discard_nr_pending_resend
+            discard_nr_pending_resend(data_path("voice_messages"), local_id)
 
         # For audio messages, play the sent sound HERE — not only inside
         # _mark_message_sent — because the upload can take several seconds.
@@ -1239,6 +1248,8 @@ class SendingMixin:
         if audio_path and hasattr(self, "message_sent_sound"):
             self.message_sent_sound.play()
 
+        # A quick-composer send whose row is not on screen gets its sound here.
+        self._virtual_buffer_send_settled(local_id, "sent")
         if hasattr(self, "conversations_panel"):
             self.conversations_panel._mark_message_sent(local_id, real_id=real_id, quote_lost=quote_lost)
 
@@ -1339,6 +1350,8 @@ class SendingMixin:
             return
         if hasattr(self, "conversations_panel"):
             self.conversations_panel._mark_message_unconfirmed(local_id)
+        if self._virtual_buffer_send_settled(local_id, "unconfirmed"):
+            return
         if not self.background_mode:
             self.output(self.i18n.t("message_send_unconfirmed"), interrupt=False)
 
@@ -1379,6 +1392,7 @@ class SendingMixin:
             return
         if hasattr(self, "conversations_panel"):
             self.conversations_panel._mark_message_failed(local_id)
+        self._virtual_buffer_send_settled(local_id, "failed")
         # _mark_message_failed() only updates the row inside the open
         # conversation — the chat-list preview reads the same underlying
         # record via _last_msg_preview()/_counts_as_last_message() (which
@@ -1401,10 +1415,13 @@ class SendingMixin:
         self, remote_jid: str, file_path: str,
         media_type: str, caption: str = "", quoted: dict = None,
         progress_callback=None, upload_id: str = "",
-        custom_filename: str = "",
+        custom_filename: str = "", announce: bool = False,
     ) -> bool:
         """
         Upload a file as a media message via multipart/form-data.
+        announce: a forward re-sent as a file, which no pending row of the
+        panel waits for — the Neonize bridge announces the copy as it does a
+        forward, or it only showed up after a resync.
         Avoids base64 encoding so payloads stay at true file size
         (no 33 % overhead, no JSON body-size limit).
         media_type: 'image' | 'video' | 'audio' | 'document'
@@ -1496,6 +1513,8 @@ class SendingMixin:
             "type":     _wpp_type,
             "uploadId": upload_id,
         }
+        if announce:
+            data["announce"] = "true"
         if _wpp_type == "audio":
             # An attached audio file is ordinary audio, never a voice note —
             # recordings go through /send-voice-base64 instead. Said outright
@@ -1647,6 +1666,9 @@ class SendingMixin:
                     pass
 
     def on_media_upload_progress(self, upload_id: str, progress, stage: str = ""):
+        tracker = getattr(self, "status_bar_transfers", None)
+        if tracker is not None and progress is not None:
+            tracker.note("upload", upload_id, progress)
         if hasattr(self, "conversations_panel"):
             self.conversations_panel.update_media_upload_progress(
                 upload_id, progress, stage)
@@ -1655,6 +1677,9 @@ class SendingMixin:
         """Server-side CDN download progress, keyed by the id we sent with the
         request — the message's own `key.id` (see the `progressId` the
         get-media request carries), which is what the panel matches rows by."""
+        tracker = getattr(self, "status_bar_transfers", None)
+        if tracker is not None:
+            tracker.note("download", progress_id, progress)
         if hasattr(self, "conversations_panel"):
             self.conversations_panel.update_message_download_progress(
                 progress_id, progress)

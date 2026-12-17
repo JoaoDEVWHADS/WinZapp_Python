@@ -22,8 +22,13 @@ from core.message_resend import resend_request
 from core.reply_failure import is_missing_quote_failure
 from ui.conversation_panel.typing_row import append_message_row, message_row_count
 from app_paths import data_path
-from ui.conversation_panel.media_paths import any_phone_media, discard_local_media_cache
+from ui.conversation_panel.media_paths import (
+    any_phone_media, discard_local_media_cache, discard_nr_pending_resend)
 from core.utils import to_editor_line_endings
+from ui.conversation_panel.delete_dialog_keys import (
+    bind_enter_confirms_delete, delete_needs_dialog)
+from ui.dialogs.confirmation_prefs import (
+    CONFIRM_DELETE_MESSAGE, confirmation_enabled)
 
 
 class MessageActionsMixin:
@@ -136,7 +141,7 @@ class MessageActionsMixin:
         i18n = self.main_window.i18n
         wx.MessageBox(
             i18n.t("pin_message_failed" if attempted_pin else "unpin_message_failed"),
-            i18n.t("pin_message"),
+            i18n.t("pin_message" if attempted_pin else "unpin_message").replace("&", ""),
             wx.OK | wx.ICON_WARNING,
         )
 
@@ -184,7 +189,13 @@ class MessageActionsMixin:
         The plain prompt of _confirm_local_only_delete(), plus the "also
         delete the media from your phone" box when one of *msgs* is a media
         message. Without one there is no file to keep or remove, so nothing is
-        asked and the answer is the default."""
+        asked and the answer is the default.
+
+        With "Ask for confirmation before deleting messages" off nothing is
+        shown: the delete is confirmed and the media follows the Settings >
+        Interface default (issue #1045)."""
+        if not confirmation_enabled(self.main_window, CONFIRM_DELETE_MESSAGE):
+            return True, self._delete_media_default()
         if not any_phone_media(msgs):
             return self._confirm_local_only_delete(len(msgs)), True
         i18n = self.main_window.i18n
@@ -299,48 +310,58 @@ class MessageActionsMixin:
                                 break
 
         # ── Ask the user: delete for me only, or for everyone ─────────────────
-        dlg = wx.Dialog(
-            self,
-            title=i18n.t("delete_message"),
-            style=wx.DEFAULT_DIALOG_STYLE,
-        )
-        panel  = wx.Panel(dlg)
-        sizer  = wx.BoxSizer(wx.VERTICAL)
+        # With only "for me" possible and the confirmation off, there is
+        # nothing to ask (issue #1045): delete at once, media per the default.
+        if not delete_needs_dialog(
+            can_delete_for_all,
+            confirmation_enabled(self.main_window, CONFIRM_DELETE_MESSAGE),
+        ):
+            for_everyone = False
+            delete_media = self._delete_media_default()
+        else:
+            dlg = wx.Dialog(
+                self,
+                title=i18n.t("delete_message"),
+                style=wx.DEFAULT_DIALOG_STYLE,
+            )
+            panel  = wx.Panel(dlg)
+            sizer  = wx.BoxSizer(wx.VERTICAL)
 
-        rb_me  = wx.RadioButton(panel, label=i18n.t("delete_for_me"), style=wx.RB_GROUP)
-        rb_me.SetValue(True)
-        sizer.Add(rb_me, 0, wx.ALL, 8)
+            rb_me  = wx.RadioButton(panel, label=i18n.t("delete_for_me"), style=wx.RB_GROUP)
+            rb_me.SetValue(True)
+            sizer.Add(rb_me, 0, wx.ALL, 8)
 
-        rb_all = None
-        if can_delete_for_all:
-            rb_all = wx.RadioButton(panel, label=i18n.t("delete_for_everyone"))
-            sizer.Add(rb_all, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+            rb_all = None
+            if can_delete_for_all:
+                rb_all = wx.RadioButton(panel, label=i18n.t("delete_for_everyone"))
+                sizer.Add(rb_all, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
-        # After the scope, before the buttons: the Tab order follows creation.
-        media_box = self._add_delete_media_checkbox(panel, sizer, [msg])
+            # After the scope, before the buttons: the Tab order follows creation.
+            media_box = self._add_delete_media_checkbox(panel, sizer, [msg])
 
-        btn_sizer = wx.StdDialogButtonSizer()
-        ok_btn     = wx.Button(panel, wx.ID_OK,     label=i18n.t("delete_message"))
-        cancel_btn = wx.Button(panel, wx.ID_CANCEL, label=i18n.t("cancel"))
-        btn_sizer.AddButton(ok_btn)
-        btn_sizer.AddButton(cancel_btn)
-        btn_sizer.Realize()
-        sizer.Add(btn_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+            btn_sizer = wx.StdDialogButtonSizer()
+            ok_btn     = wx.Button(panel, wx.ID_OK,     label=i18n.t("delete_message"))
+            cancel_btn = wx.Button(panel, wx.ID_CANCEL, label=i18n.t("cancel"))
+            btn_sizer.AddButton(ok_btn)
+            btn_sizer.AddButton(cancel_btn)
+            btn_sizer.Realize()
+            sizer.Add(btn_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
-        panel.SetSizer(sizer)
-        dlg_sizer = wx.BoxSizer(wx.VERTICAL)
-        dlg_sizer.Add(panel, 1, wx.EXPAND)
-        dlg.SetSizer(dlg_sizer)
-        dlg.Fit()
-        dlg.CentreOnParent()
+            panel.SetSizer(sizer)
+            dlg_sizer = wx.BoxSizer(wx.VERTICAL)
+            dlg_sizer.Add(panel, 1, wx.EXPAND)
+            dlg.SetSizer(dlg_sizer)
+            dlg.Fit()
+            dlg.CentreOnParent()
+            bind_enter_confirms_delete(dlg)
 
-        result       = dlg.ShowModal()
-        for_everyone = rb_all.GetValue() if rb_all else False
-        delete_media = media_box.GetValue() if media_box else True
-        dlg.Destroy()
+            result       = dlg.ShowModal()
+            for_everyone = rb_all.GetValue() if rb_all else False
+            delete_media = media_box.GetValue() if media_box else True
+            dlg.Destroy()
 
-        if result != wx.ID_OK:
-            return
+            if result != wx.ID_OK:
+                return
 
         # Re-read the id: the dialog ran its own nested event loop, which is
         # where the worker's wx.CallAfter(_on_message_sent) gets dispatched — a
@@ -369,6 +390,25 @@ class MessageActionsMixin:
             )
         )
         if cancelled_pending:
+            # A recorded voice note still held by the incremental
+            # noise-reduction machinery was never handed to the send queue:
+            # no worker owns it and no echo can arrive for it, so it needs
+            # no _cancelled_awaiting_id anchor — the row and record are
+            # simply removed. revoke() is atomic with the send thread's
+            # transfer under the controller's lock: when it wins here, that
+            # thread observes the revocation and never enqueues.
+            controller = getattr(self.main_window, "_incremental_controller", None)
+            if controller is not None and controller.revoke(pending_local_id):
+                self.remove_messages_by_id({pending_local_id}, focus_previous=True)
+                self._outgoing_virtual_messages.pop(pending_local_id, None)
+                self._media_upload_progress.pop(pending_local_id, None)
+                self._upload_stages_seen.pop(pending_local_id, None)
+                self._media_transfer_started.discard(pending_local_id)
+                self._hide_media_transfer_gauge()
+                discard_local_media_cache(
+                    data_path("voice_messages"), data_path("media"), pending_local_id
+                )
+                return
             # An unconfirmed send shares the "nothing to revoke, local delete
             # only" path, but NOT the wait for an echo: its send already
             # finished and reported. Saying so explicitly matters because
@@ -621,6 +661,11 @@ class MessageActionsMixin:
         """
         if not msg_ids:
             return
+        # A fourth-option note (neural reduction failed, user chose to keep
+        # it pending) leaves voice_messages/<id>.resend.enc behind; every
+        # row-removal path (delete, successful resend) ends its need for it.
+        for _removed_id in msg_ids:
+            discard_nr_pending_resend(data_path("voice_messages"), _removed_id)
         if hasattr(self, "close_ai_media"):
             self.close_ai_media(message_ids=msg_ids)
         # Stop playback before touching the list — a currently-playing audio
@@ -829,6 +874,22 @@ class MessageActionsMixin:
             return
         self._on_menu_resend_message(msg)
 
+    def _on_menu_send_nr_pending_raw(self, msg: dict):
+        """Fourth-option kept-pending note: send the ORIGINAL audio as a
+        voice note, without any noise reduction — an explicit per-action
+        user choice (Fran 18:35), never automatic. The actual work lives
+        with the retry: voice_recording._send_nr_pending_raw."""
+        request = resend_request(msg)
+        if request is None or request[0] != "media":
+            self.main_window.output(
+                self.main_window.i18n.t("resend_not_available"), interrupt=True)
+            return
+        remote_jid = (msg.get("key") or {}).get("remoteJid", "")
+        if not remote_jid:
+            return
+        _kind, path, _media_type, _caption = request
+        self._send_nr_pending_raw(msg, remote_jid, path)
+
     def _on_menu_resend_message(self, msg: dict):
         """Manually send again an own message whose send failed or WinZapp
         never confirmed — the other recovery option besides dismissing it
@@ -857,8 +918,8 @@ class MessageActionsMixin:
 
         # Read the WIRE text, never _get_message_content() — that one returns
         # what the LIST shows, which is not what was sent:
-        #   * link_preview_text() PREPENDS the preview WhatsApp resolved for
-        #     the URL, as "<title>. <description>. <text>". Resending that
+        #   * link_preview_text() ADDS the preview WhatsApp resolved for
+        #     the URL, (title, domain, description), before or after the text, by setting. Resending that
         #     would deliver WhatsApp's own preview card to the recipient as
         #     literal characters in the message body.
         #   * _resolve_mentions_in_text() turns the stored "@554899..." back
@@ -890,6 +951,22 @@ class MessageActionsMixin:
 
         if request[0] == "media":
             _kind, path, media_type, caption = request
+            if media_type == "audio" and msg.get("_nr_pending_retry"):
+                # A fourth-option note: "Try sending again" means RETRY THE
+                # PROCESSING (the whole point of keeping it pending), not
+                # resending the unprocessed audio. _retry_nr_pending re-runs
+                # the neural reduction off the UI thread and only then
+                # dispatches; if it fails again the row stays pending.
+                self._retry_nr_pending(msg, remote_jid, path)
+                return
+            if media_type == "audio" and msg.get("_nr_processed_voice"):
+                # A note that ALREADY went through the pipeline (handoff
+                # product): "Try sending again" resends THOSE bytes as a
+                # voice note — ptt, quote, channels — never re-reduced,
+                # never the generic attachment path below (review 18:47,
+                # contract 4).
+                self._resend_processed_voice(msg, remote_jid, path)
+                return
             # Only once the copy is queued: a file that can no longer be sent
             # (too large now) keeps its failed row instead of vanishing.
             if self._send_attachment_file(remote_jid, path, media_type, caption, None):
@@ -954,18 +1031,25 @@ class MessageActionsMixin:
         self.conversation_panel.Layout()
         self.message_field.SetFocus()
 
-    def _on_cancel_reply(self, event=None):
-        """Leave reply mode without sending."""
-        self._quoted_message = None
+    def _compose_label(self) -> str:
+        """"Type a message to <chat>": the field's label out of reply mode."""
         i18n     = self.main_window.i18n
         jid      = self.conversation.get("remoteJid", "") if self.conversation else ""
         is_group = jid.endswith("@g.us")
+        if getattr(self, "_send_block", None):
+            return self._message_label_text(jid, self.conversation, self.conversation_name)
         label = (
             i18n.t("type_message_group") if is_group else i18n.t("type_message")
         )
         if self.conversation_name:
             label = f"{label} {self.conversation_name}"
-        set_shortcut_label(self, self.message_label, 'messages.ID_ALT_FOCUS_FIELD', label)
+        return label
+
+    def _on_cancel_reply(self, event=None):
+        """Leave reply mode without sending."""
+        self._quoted_message = None
+        set_shortcut_label(self, self.message_label, 'messages.ID_ALT_FOCUS_FIELD',
+                           self._compose_label())
         self._remove_quote_btn.Hide()
         self.conversation_panel.Layout()
-        self.message_field.SetFocus()
+        self._focus_composer()
