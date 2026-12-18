@@ -11197,7 +11197,7 @@ msgctxt "media_tab_loading"
 msgid "Loading media..."
 msgstr "جاري تحميل الوسائط..."
 
-#: translations/en-US/LC_MESSAGES/winzapp.po
+#: translations/en-US/LC_MESSAGES/winzapp.po client/main_window/sending.py
 #: client/ui/conversation_panel/attachments.py
 #, python-brace-format
 msgctxt "media_too_large"
@@ -13760,7 +13760,7 @@ msgid ""
 "&Don't keep profile backups (saves space, but if the profile is damaged you "
 "will need to pair again)"
 msgstr ""
-"&عدم الاحتفاظ بنسخ الملف الشخصي الاحتياطية (توفير مساحة، ولكن إذا تتلف الملف"
+"ع&دم الاحتفاظ بنسخ الملف الشخصي الاحتياطية (توفير مساحة، ولكن إذا تتلف الملف"
 " الشخصي ستحتاج إلى الاقتران مرة أخرى)"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
@@ -13775,8 +13775,8 @@ msgstr ""
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py
 msgctxt "profile_backup_live_confirm_label"
-msgid "&Ask before each backup while WinZapp is open"
-msgstr "ال&سؤال قبل كل نسخة احتياطية أثناء فتح WinZapp"
+msgid "Ask b&efore each backup while WinZapp is open"
+msgstr "الس&ؤال قبل كل نسخة احتياطية أثناء فتح WinZapp"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 msgctxt "profile_backup_live_confirm_title"
@@ -14770,6 +14770,13 @@ msgstr "ال&رسالة (التعليق، اختياري):"
 msgctxt "schedule_chats_button"
 msgid "Send to more c&hats..."
 msgstr "إرسال إلى المزيد من ال&دردشات..."
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/schedule_chats_dialog.py
+#, python-brace-format
+msgctxt "schedule_chats_count"
+msgid "{count} of {max} chats chosen"
+msgstr "الدردشات المختارة: {count} من {max}"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #, python-brace-format
@@ -24094,6 +24101,16 @@ msgstr ""
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py
+msgctxt "ui_message_field_wrap_columns_label"
+msgid ""
+"Characters per line in the message b&ox, when moving by line (requires a "
+"restart):"
+msgstr ""
+"عدد الأحرف في كل س&طر في مربع الرسالة عند التنقل بسطر بسطر (بعد إعادة "
+"التشغيل):"
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/settings_dialog.py
 msgctxt "ui_message_list_mode_classic"
 msgid "Classic message &list (default, 512-character limit)"
 msgstr "قائمة الرسائل الكلاسيكية (افتراضي، ح&د 512 حرف)"
@@ -24160,6 +24177,12 @@ msgstr "الافتراضي: المرسل، ثم الرسالة، ثم الوقت
 msgctxt "ui_message_reading_profile_label"
 msgid "Customi&ze how each message row is read"
 msgstr "&شكل قراءة كل رسالة في القائمة"
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/settings_dialog.py
+msgctxt "ui_message_viewer_wrap_columns_label"
+msgid "Characters per line in the message text window (Alt+C):"
+msgstr "عدد الأحرف في كل سطر في نافذة نص الرسالة (Alt+C):"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py

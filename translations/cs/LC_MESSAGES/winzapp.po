@@ -11290,7 +11290,7 @@ msgctxt "media_tab_loading"
 msgid "Loading media..."
 msgstr "Načítání médií..."
 
-#: translations/en-US/LC_MESSAGES/winzapp.po
+#: translations/en-US/LC_MESSAGES/winzapp.po client/main_window/sending.py
 #: client/ui/conversation_panel/attachments.py
 #, python-brace-format
 msgctxt "media_too_large"
@@ -13890,8 +13890,8 @@ msgstr ""
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py
 msgctxt "profile_backup_live_confirm_label"
-msgid "&Ask before each backup while WinZapp is open"
-msgstr "Před každou zálohou při otevřeném WinZappu se &zeptat"
+msgid "Ask b&efore each backup while WinZapp is open"
+msgstr "P&řed každou zálohou při otevřeném WinZappu se zeptat"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 msgctxt "profile_backup_live_confirm_title"
@@ -13929,7 +13929,7 @@ msgid ""
 "Also &back up the profile while WinZapp is open (WhatsApp is disconnected "
 "while the backup runs)"
 msgstr ""
-"Zálohovat profil i při otevřeném &WinZappu (během zálohy je WhatsApp "
+"Z&álohovat profil i při otevřeném WinZappu (během zálohy je WhatsApp "
 "odpojený)"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
@@ -14889,6 +14889,13 @@ msgstr "Zp&ráva (popisek, nepovinný):"
 msgctxt "schedule_chats_button"
 msgid "Send to more c&hats..."
 msgstr "Odeslat do dalších &chatů..."
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/schedule_chats_dialog.py
+#, python-brace-format
+msgctxt "schedule_chats_count"
+msgid "{count} of {max} chats chosen"
+msgstr "Vybrané chaty: {count} z {max}"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #, python-brace-format
@@ -24301,6 +24308,15 @@ msgstr ""
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py
+msgctxt "ui_message_field_wrap_columns_label"
+msgid ""
+"Characters per line in the message b&ox, when moving by line (requires a "
+"restart):"
+msgstr ""
+"P&očet znaků na řádek v poli zprávy při posunu po řádcích (po restartu):"
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/settings_dialog.py
 msgctxt "ui_message_list_mode_classic"
 msgid "Classic message &list (default, 512-character limit)"
 msgstr "Klasický &seznam zpráv (výchozí, limit 512 znaků)"
@@ -24369,6 +24385,12 @@ msgstr "Výchozí: odesílatel, zpráva, čas a stav"
 msgctxt "ui_message_reading_profile_label"
 msgid "Customi&ze how each message row is read"
 msgstr "Přizpůsobit způsob čtení je&dnotlivých zpráv"
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/settings_dialog.py
+msgctxt "ui_message_viewer_wrap_columns_label"
+msgid "Characters per line in the message text window (Alt+C):"
+msgstr "Počet znaků na řádek v okně textu zprávy (Alt+C):"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py

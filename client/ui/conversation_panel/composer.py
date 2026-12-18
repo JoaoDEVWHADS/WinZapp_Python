@@ -30,6 +30,7 @@ from core.emoticons import (
     native_position,
     platform_counts_utf16,
 )
+from core.wrapped_text import field_max_width, message_field_columns
 from ui.field_editing import CARET_KEYS, edit_commands, menu_position, paste_message_text, show_menu
 from core.spell_checker import (
     spell_check_active,
@@ -53,6 +54,36 @@ def message_field_style(settings) -> int:
     if not (isinstance(ui, dict) and ui.get("message_field_wrap", False) is True):
         style |= wx.TE_DONTWRAP
     return style
+
+
+# A run of ordinary lowercase text and spaces: its average character width
+# stands for the characters of a line (a proportional font has no fixed one).
+_WIDTH_SAMPLE = "the quick brown fox jumps over a lazy dog "
+
+
+def message_field_wraps(settings) -> bool:
+    ui = (settings or {}).get("user_interface", {})
+    return isinstance(ui, dict) and ui.get("message_field_wrap", False) is True
+
+
+def add_message_field(sizer, field, settings) -> None:
+    """Put the message field in the conversation sizer. When it wraps, the
+    field is given the width of about ``message_field_wrap_columns``
+    characters (Settings > Messages, 100 by default), whatever the window
+    width: the lines then break at about that many characters, so Up/Down
+    read that much at a time instead of a few words. A window narrower than
+    that clips the field's right edge rather than breaking lines sooner."""
+    if not message_field_wraps(settings):
+        sizer.Add(field, 0, wx.EXPAND | wx.ALL, 5)
+        return
+    columns = message_field_columns(settings)
+    sample_width = field.GetTextExtent(_WIDTH_SAMPLE)[0]
+    text_width = int(sample_width * columns / len(_WIDTH_SAMPLE))
+    chrome = wx.SystemSettings.GetMetric(wx.SYS_VSCROLL_X, field) + 12
+    field.SetMinSize((field_max_width(text_width, columns, max(chrome, 0)), -1))
+    row = wx.BoxSizer(wx.HORIZONTAL)
+    row.Add(field, 0, wx.EXPAND)
+    sizer.Add(row, 0, wx.EXPAND | wx.ALL, 5)
 
 
 # Pressed on their own, these neither type nor delete anything, so they must

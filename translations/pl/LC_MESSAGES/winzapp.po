@@ -11468,7 +11468,7 @@ msgctxt "media_tab_loading"
 msgid "Loading media..."
 msgstr "Wczytywanie multimediów..."
 
-#: translations/en-US/LC_MESSAGES/winzapp.po
+#: translations/en-US/LC_MESSAGES/winzapp.po client/main_window/sending.py
 #: client/ui/conversation_panel/attachments.py
 #, python-brace-format
 msgctxt "media_too_large"
@@ -14056,7 +14056,7 @@ msgid ""
 "&Minimum time between profile backups taken when closing WinZapp (hours, 0 ="
 " on every close)"
 msgstr ""
-"Minimalny odstęp między &kopiami zapasowymi profilu tworzonymi przy "
+"M&inimalny odstęp między kopiami zapasowymi profilu tworzonymi przy "
 "zamykaniu WinZappa (godziny, 0 = przy każdym zamknięciu)"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
@@ -14111,8 +14111,8 @@ msgstr ""
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py
 msgctxt "profile_backup_live_confirm_label"
-msgid "&Ask before each backup while WinZapp is open"
-msgstr "&Pytaj przed każdą kopią zapasową gdy WinZapp jest uruchomiony"
+msgid "Ask b&efore each backup while WinZapp is open"
+msgstr "P&ytaj przed każdą kopią zapasową gdy WinZapp jest uruchomiony"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 msgctxt "profile_backup_live_confirm_title"
@@ -15133,6 +15133,13 @@ msgstr "&Wiadomość (podpis, opcjonalnie):"
 msgctxt "schedule_chats_button"
 msgid "Send to more c&hats..."
 msgstr "Wybierz &czaty..."
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/schedule_chats_dialog.py
+#, python-brace-format
+msgctxt "schedule_chats_count"
+msgid "{count} of {max} chats chosen"
+msgstr "Wybrane czaty: {count} z {max}"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #, python-brace-format
@@ -24879,6 +24886,16 @@ msgstr ""
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py
+msgctxt "ui_message_field_wrap_columns_label"
+msgid ""
+"Characters per line in the message b&ox, when moving by line (requires a "
+"restart):"
+msgstr ""
+"Liczba znaków w wierszu w p&olu wiadomości, przy przesuwaniu o wiersz (po "
+"ponownym uruchomieniu):"
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/settings_dialog.py
 msgctxt "ui_message_list_mode_classic"
 msgid "Classic message &list (default, 512-character limit)"
 msgstr "&Klasyczna lista wiadomości (domyślnie, limit 512 znaków)"
@@ -24949,6 +24966,12 @@ msgstr "Domyślny: nadawca, treść wiadomości, godzina i stan"
 msgctxt "ui_message_reading_profile_label"
 msgid "Customi&ze how each message row is read"
 msgstr "Pro&fil odczytu wiadomości na liście"
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/settings_dialog.py
+msgctxt "ui_message_viewer_wrap_columns_label"
+msgid "Characters per line in the message text window (Alt+C):"
+msgstr "Liczba znaków w wierszu w oknie tekstu wiadomości (Alt+C):"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py
