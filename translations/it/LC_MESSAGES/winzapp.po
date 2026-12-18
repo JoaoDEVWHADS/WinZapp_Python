@@ -11480,7 +11480,7 @@ msgctxt "media_tab_loading"
 msgid "Loading media..."
 msgstr "Caricamento dei contenuti multimediali…"
 
-#: translations/en-US/LC_MESSAGES/winzapp.po
+#: translations/en-US/LC_MESSAGES/winzapp.po client/main_window/sending.py
 #: client/ui/conversation_panel/attachments.py
 #, python-brace-format
 msgctxt "media_too_large"
@@ -14116,8 +14116,8 @@ msgstr ""
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py
 msgctxt "profile_backup_live_confirm_label"
-msgid "&Ask before each backup while WinZapp is open"
-msgstr "&Chiedi prima di ogni backup mentre WinZapp è aperto"
+msgid "Ask b&efore each backup while WinZapp is open"
+msgstr "Chi&edi prima di ogni backup mentre WinZapp è aperto"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 msgctxt "profile_backup_live_confirm_title"
@@ -15142,6 +15142,13 @@ msgstr "&Messaggio (didascalia, facoltativa):"
 msgctxt "schedule_chats_button"
 msgid "Send to more c&hats..."
 msgstr "Invia a più c&hat..."
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/schedule_chats_dialog.py
+#, python-brace-format
+msgctxt "schedule_chats_count"
+msgid "{count} of {max} chats chosen"
+msgstr "Chat selezionate: {count} di {max}"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #, python-brace-format
@@ -24815,6 +24822,16 @@ msgstr ""
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py
+msgctxt "ui_message_field_wrap_columns_label"
+msgid ""
+"Characters per line in the message b&ox, when moving by line (requires a "
+"restart):"
+msgstr ""
+"Caratteri per riga nel camp&o messaggio, spostandosi per riga (dopo il "
+"riavvio):"
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/settings_dialog.py
 msgctxt "ui_message_list_mode_classic"
 msgid "Classic message &list (default, 512-character limit)"
 msgstr ""
@@ -24886,6 +24903,12 @@ msgstr "Predefinito: mittente, messaggio, ora e stato"
 msgctxt "ui_message_reading_profile_label"
 msgid "Customi&ze how each message row is read"
 msgstr "Com'è &letto ogni messaggio nell'elenco"
+
+#: translations/en-US/LC_MESSAGES/winzapp.po
+#: client/ui/dialogs/settings_dialog.py
+msgctxt "ui_message_viewer_wrap_columns_label"
+msgid "Characters per line in the message text window (Alt+C):"
+msgstr "Caratteri per riga nella finestra del testo del messaggio (Alt+C):"
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
 #: client/ui/dialogs/settings_dialog.py
