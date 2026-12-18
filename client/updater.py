@@ -27,7 +27,18 @@ import wx
 
 from app_paths import _outer_exe_dir, _is_frozen, resource_path, log_path
 from config import GITHUB_API_LATEST_RELEASE
+from update_node_kill import bridge_stop_lines, node_kill_lines, own_node_pids
 from version import __version__
+
+try:
+    from core.connection_engine import NEONIZE_PORT as BRIDGE_PORT
+    from core.neonize_bridge_process import PACKAGED_EXE as BRIDGE_EXE, recorded_bridge_pid
+except Exception:  # the updater must never fail over the bridge lookup
+    BRIDGE_PORT = 6300
+    BRIDGE_EXE = "neonize_bridge.exe"
+
+    def recorded_bridge_pid():
+        return 0
 
 
 # ── Dedicated persistent updater log ─────────────────────────────────────────
@@ -441,7 +452,9 @@ def _console_safe_path(path: str) -> str:
 
 def _build_installer_script(source_dir: str, install_dir: str, exe_path: str,
                             log_path: str, marker_path: str, pid: int,
-                            api_port: int, extra_pids: "list[int] | tuple" = ()) -> str:
+                            api_port: int, extra_pids: "list[int] | tuple" = (),
+                            node_pids: "list[int] | tuple" = (),
+                            bridge_pids: "list[int] | tuple" = ()) -> str:
     """The batch script text. Pure — every path is already console-safe.
 
     Kept apart from _run_batch_installer() so what the script says can be
@@ -454,6 +467,13 @@ def _build_installer_script(source_dir: str, install_dir: str, exe_path: str,
     e não muda" loop with two accounts open). They have already been asked
     to quit over IPC by the time this runs; waiting here covers the seconds
     between their ACK and the process actually being gone.
+
+    ``node_pids`` are WinZapp's own Node processes on ``api_port`` and
+    ``bridge_pids`` its Neonize bridge, both found by
+    update_node_kill.own_node_pids()/recorded_bridge_pid() while WinZapp was
+    still running. Nothing else is ever stopped: this script used to
+    taskkill node.exe/chrome.exe/chromium.exe by name, machine-wide, which
+    closed the user's own Chrome (and any Node of theirs) on every update.
     """
     in_progress_marker = os.path.join(install_dir, "update_in_progress.marker")
 
@@ -497,14 +517,13 @@ def _build_installer_script(source_dir: str, install_dir: str, exe_path: str,
         "    goto WAIT\n"
         ")\n"
         + wait_blocks +
-        # Give child processes a moment to exit, then kill stragglers holding file locks.
+        # Give child processes a moment to exit, then stop only WinZapp's
+        # own Node/bridge if either is still holding its files. Never by
+        # image name: chrome.exe/node.exe by name is the user's browser and
+        # their own programs too (update_node_kill.py).
         "timeout /t 2 /nobreak >NUL\n"
-        "taskkill /F /IM node.exe >NUL 2>&1\n"
-        "taskkill /F /IM chrome-headless-shell.exe >NUL 2>&1\n"
-        "taskkill /F /IM chrome.exe >NUL 2>&1\n"
-        "taskkill /F /IM chromium.exe >NUL 2>&1\n"
-        f"for /f \"tokens=5\" %%a in ('netstat -aon ^| findstr :{api_port} ^| findstr LISTENING') do taskkill /F /PID %%a >NUL 2>&1\n"
-        "for /f \"tokens=5\" %%a in ('netstat -aon ^| findstr :5433 ^| findstr LISTENING') do taskkill /F /PID %%a >NUL 2>&1\n"
+        + node_kill_lines(node_pids, api_port, log_path)
+        + bridge_stop_lines(bridge_pids, log_path, image=BRIDGE_EXE) +
         "timeout /t 1 /nobreak >NUL\n"
         f'if exist "{install_dir}\\api\\src" rmdir /s /q "{install_dir}\\api\\src"\n'
         f'if exist "{install_dir}\\api\\dist" rmdir /s /q "{install_dir}\\api\\dist"\n'
@@ -606,7 +625,7 @@ def _run_batch_installer(extracted_dir: str, install_dir: str, exe_name: str, pi
     """
     Write a batch script that:
       1. Waits for PID (and every other account's PID in extra_pids) to exit.
-      2. Kills any leftover WPPConnect Server (api_port) and PostgreSQL (5433) processes.
+      2. Stops any leftover WinZapp Node (api_port) / Neonize bridge process.
       3. Copies all extracted files to install_dir.
       4. Restarts the client executable.
     Then launches it (elevated if the directory needs admin).
@@ -652,6 +671,32 @@ def _run_batch_installer(extracted_dir: str, install_dir: str, exe_name: str, pi
         # MainWindow instance — but the update must not be blocked by it).
         safe_log_dir = safe_install
 
+    # Which processes are ours to stop is decided now, while WinZapp is
+    # still running and can compare executable paths: only WinZapp's own
+    # node.exe listening on exactly api_port, and its Neonize bridge (on
+    # its own port, on api_port when Settings > Advanced moved it there,
+    # or the pid bridge.pid recorded). Anything else — the user's Chrome,
+    # their Node, a PostgreSQL — is never touched. A lookup failure means
+    # stop nothing, never fall back to killing by name.
+    try:
+        node_pids = own_node_pids(api_port, (resource_path("node", "node.exe"),
+                                             os.path.join(install_dir, "node", "node.exe")))
+    except Exception:
+        logging.exception("Auto-updater: own Node lookup failed; stopping nothing")
+        node_pids = []
+    bridge_pids = []
+    try:
+        for bridge_port in dict.fromkeys((BRIDGE_PORT, api_port)):
+            bridge_pids += [p for p in own_node_pids(bridge_port, (
+                resource_path("neonize_bridge", BRIDGE_EXE),
+                os.path.join(install_dir, "neonize_bridge", BRIDGE_EXE))) if p not in bridge_pids]
+        recorded = recorded_bridge_pid()
+        if recorded and recorded not in bridge_pids:
+            bridge_pids.append(recorded)
+    except Exception:
+        logging.exception("Auto-updater: bridge lookup failed; stopping no bridge")
+        bridge_pids = []
+
     script = _build_installer_script(
         safe_source,
         safe_install,
@@ -661,6 +706,8 @@ def _run_batch_installer(extracted_dir: str, install_dir: str, exe_name: str, pi
         pid,
         api_port,
         extra_pids=extra_pids,
+        node_pids=node_pids,
+        bridge_pids=bridge_pids,
     )
     if not _write_installer_script(bat_path, script):
         return False

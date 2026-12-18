@@ -120,6 +120,14 @@ class TestTheInstallerScript:
     def test_the_suffix_length_follows_the_port(self):
         assert '"!WZ_LOCAL:~-6!"==":12345"' in node_kill_lines([9], 12345, "log")
 
+    def test_never_kills_by_image_name(self):
+        """The old script taskkilled node.exe/chrome.exe/chromium.exe by
+        name, machine-wide: every update closed the user's own Chrome."""
+        for s in (_script(), _script(node_pids=[777], bridge_pids=[888])):
+            assert "taskkill /F /IM" not in s
+            assert "chrome.exe" not in s and "chromium" not in s
+            assert "chrome-headless-shell" not in s
+
     def test_nothing_of_ours_listening_means_nothing_is_killed(self):
         s = _script(node_pids=[])
         assert "taskkill" not in s and "netstat" not in s
