@@ -24879,12 +24879,6 @@ msgid ""
 msgstr ""
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
-#: client/ui/dialogs/whatsapp_privacy_panel.py
-msgctxt "wa_privacy_status_need_contacts"
-msgid "Choose at least one contact to share your status with."
-msgstr ""
-
-#: translations/en-US/LC_MESSAGES/winzapp.po
 msgctxt "wa_privacy_status_opt_except"
 msgid "My contacts except..."
 msgstr ""

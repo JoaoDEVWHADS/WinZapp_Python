@@ -249,11 +249,6 @@ class WhatsAppPrivacyPanel(wx.ScrolledWindow):
             status = privacy.status_change(
                 self._status_loaded, self._status_setting(), self._status_people,
                 to_id=self.main_window.status_list_id)
-        if privacy.status_needs_people(status):
-            self._message.SetLabel(i18n.t("wa_privacy_status_need_contacts"))
-            self._say(i18n.t("wa_privacy_status_need_contacts"))
-            self._status_people_button.SetFocus()
-            return
         keep = privacy.keep_archived_change(
             self._keep_loaded, self._keep_archived_check.GetValue())
         if not changes and status is None and keep is None:

@@ -118,12 +118,15 @@ class TestStatusPrivacy:
         assert privacy.status_change(loaded, privacy.STATUS_EXCEPT, ["5551999998888@c.us"]) == (
             privacy.STATUS_EXCEPT, ["5551999998888@c.us"])
 
-    def test_only_share_with_nobody_is_refused(self):
+    def test_only_share_with_nobody_is_a_valid_change(self):
+        # "Only share with" an empty list is how "nobody sees my Status" is
+        # represented; there is no separate "none" audience. Applying it must
+        # send the empty allow-list instead of refusing locally.
         loaded = privacy.StatusPrivacy(privacy.STATUS_CONTACTS, ())
-        change = privacy.status_change(loaded, privacy.STATUS_ONLY, None)
-        assert privacy.status_needs_people(change)
-        assert not privacy.status_needs_people(
-            privacy.status_change(loaded, privacy.STATUS_EXCEPT, None))
+        assert privacy.status_change(loaded, privacy.STATUS_ONLY, None) == (
+            privacy.STATUS_ONLY, [])
+        assert privacy.status_change(loaded, privacy.STATUS_ONLY, []) == (
+            privacy.STATUS_ONLY, [])
 
     def test_a_person_goes_on_the_list_by_lid_when_one_is_known(self):
         bridge = {"5551999998888@s.whatsapp.net": "111111111111111@lid"}

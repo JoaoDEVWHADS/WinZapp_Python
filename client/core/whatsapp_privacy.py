@@ -284,12 +284,6 @@ def status_change(loaded: "StatusPrivacy | None", setting: str,
     return (setting, wanted)
 
 
-def status_needs_people(change: "tuple | None") -> bool:
-    """"Only share with" nobody would hide every Status from everyone: WhatsApp
-    itself asks for at least one person, so the dialog does too."""
-    return bool(change) and change[0] == STATUS_ONLY and not change[1]
-
-
 def apply_outcome(changes: list, errors: dict, unconfirmed: list,
                   status: "tuple | None", status_error, status_unconfirmed) -> tuple:
     """What an Apply actually changed: (confirmed settings as {setting: value},

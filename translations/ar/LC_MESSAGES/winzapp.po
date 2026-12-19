@@ -26175,12 +26175,6 @@ msgstr ""
 "لاستبدالها."
 
 #: translations/en-US/LC_MESSAGES/winzapp.po
-#: client/ui/dialogs/whatsapp_privacy_panel.py
-msgctxt "wa_privacy_status_need_contacts"
-msgid "Choose at least one contact to share your status with."
-msgstr "اختر جهة اتصال واحدة على الأقل لمشاركة حالتك معها."
-
-#: translations/en-US/LC_MESSAGES/winzapp.po
 msgctxt "wa_privacy_status_opt_except"
 msgid "My contacts except..."
 msgstr "جهات اتصالي باستثناء…"
@@ -26714,6 +26708,10 @@ msgstr "&نعم"
 msgctxt "yesterday_at"
 msgid "Yesterday at {time}"
 msgstr "أمس في {time}"
+
+#~ msgctxt "wa_privacy_status_need_contacts"
+#~ msgid "Choose at least one contact to share your status with."
+#~ msgstr "اختر جهة اتصال واحدة على الأقل لمشاركة حالتك معها."
 
 #~ msgctxt "background_on_close_label"
 #~ msgid "Keep WinZapp &running in the background when I close the window"
