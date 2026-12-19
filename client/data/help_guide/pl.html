@@ -847,6 +847,7 @@
 
 <h3>Ponowna publikacja i usuwanie</h3>
 <p>WinZapp publikuje jeden status naraz; prośba o ponowną publikację, gdy jeden się jeszcze wysyła, tylko informuje, że trwa publikowanie. Status, którego publikacja się nie powiodła lub nie została potwierdzona, zostaje na liście zaraz po "Mój status", z "Spróbuj opublikować ponownie" i Odrzuć w menu (Ctrl+Shift+Y próbuje ponownie); nic nie jest publikowane ponownie samo. W "Mój status" klawisz Delete lub przycisk "Usuń status" usuwa status dla wszystkich, po takim samym potwierdzeniu jak w WhatsApp.</p>
+<p>Wygasłe statusy (starsze niż 24 godziny) są usuwane z lokalnej bazy danych przy otwieraniu listy statusów.</p>
 
   </section>
 
@@ -1651,6 +1652,7 @@
 <p class="lead">Każda nowa alpha, która wnosi funkcje, jest dodawana do podręcznika. Ta lista pokazuje, do której alphy podręcznik jest kompletny i co dodano w każdej rundzie.</p>
 <table class="field-table">
   <tr><th>Alpha</th><th>Co trafiło do podręcznika</th></tr>
+  <tr><td class="field-name">Jeszcze niewydane</td><td>Wygasłe statusy (starsze niż 24 godziny) są usuwane z lokalnej bazy danych przy otwieraniu listy statusów.</td></tr>
   <tr><td class="field-name">Jeszcze niewydane</td><td>Aktualizacje: przy instalowaniu aktualizacji z Neonize instalator czeka na most Neonize uruchomiony przez ten WinZapp i zatrzymuje go, jeśli nie zakończy się na czas, także przy włączonym własnym API (issue 1255).</td></tr>
   <tr><td class="field-name">Jeszcze niewydane</td><td>Wiadomości głosowe: nagranie zbyt długie, by przy wybranej przepływności zmieścić się w limicie 16 MB, jaki WhatsApp stawia plikom audio, jest teraz wysyłane z najwyższą przepływnością, która się mieści, zamiast nie zostać wysłane. Przy 256 kb/s zdarzało się to po około ośmiu i pół minuty. Krótsze nagrania zachowują wybraną przepływność. Wiadomość głosowa, zdjęcie, film lub dokument, które WhatsApp odrzuca z powodu rozmiaru, są teraz zgłaszane jako zbyt duże, z podaniem limitu, zamiast komunikatu, że WhatsApp nie potwierdził wysłania.</td></tr>
   <tr><td class="field-name">Jeszcze niewydane</td><td>Mac: w Ustawieniach, Dźwięki zdarzeń, VO-Spacja na dźwięku włącza go lub wyłącza, tak jak Spacja, a VoiceOver zostaje na nim i odczytuje nowy stan.</td></tr>

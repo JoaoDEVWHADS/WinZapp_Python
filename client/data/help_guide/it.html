@@ -839,6 +839,7 @@
 
 <h3>Posting again and deleting</h3>
 <p>WinZapp posts one status at a time; asking to post again while one is still going only says it is being posted. A status that failed or was not confirmed stays in the list right after "My status", with "Try posting again" and "Discard" in its menu (Ctrl+Shift+Y tries again); nothing is posted again on its own. In "My status", the Delete key or the "Delete status" button deletes a status for everyone, after the same confirmation as WhatsApp.</p>
+<p>Gli stati scaduti (oltre 24 ore) vengono rimossi dal database locale all’apertura dell’elenco degli stati.</p>
 
   </section>
 
@@ -1646,6 +1647,7 @@
 <p>Arabic is now available in Settings &gt; General > Language, with Arabic text in the Windows installer and uninstaller.</p>
 <p class="lead">Every new alpha that brings features is added to the guide. This list shows up to which alpha the guide is complete and what was added in each round.</p>
 <table class="field-table">
+  <tr><td class="field-name">Non ancora pubblicato</td><td>Gli stati scaduti (oltre 24 ore) vengono rimossi dal database locale all’apertura dell’elenco degli stati.</td></tr>
   <tr><td class="field-name">Non ancora pubblicato</td><td>Updates: when installing an update with Neonize, the installer waits for the Neonize bridge this WinZapp started and stops it if it does not exit in time, even with custom API on (issue 1255).</td></tr>
   <tr><td class="field-name">Non ancora pubblicato</td><td>Messaggi vocali: una registrazione troppo lunga per stare nel limite di 16 MB di WhatsApp per l'audio con la velocità in bit scelta viene ora inviata alla velocità più alta che ci sta, invece di non essere inviata. A 256 kbps succedeva dopo circa otto minuti e mezzo. Le registrazioni più brevi mantengono la velocità in bit scelta. Un messaggio vocale, una foto, un video o un documento che WhatsApp rifiuta per le dimensioni viene ora segnalato come troppo grande, con il limite, invece di dire che WhatsApp non ha confermato l'invio.</td></tr>
   <tr><td class="field-name">Non ancora pubblicato</td><td>Mac: in Impostazioni, Suoni eventi, VO-Spazio su un suono ora lo attiva o disattiva, come Spazio, e VoiceOver resta su di esso e ne legge il nuovo stato.</td></tr>
