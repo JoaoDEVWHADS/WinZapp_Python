@@ -1965,20 +1965,23 @@ class ChatsStoreMixin:
     # Stories/status updates are only ever valid for 24h on WhatsApp's own
     # side; nothing pruned this table before, so it grew forever — every
     # status ever received or viewed (payload included) stayed in the
-    # database indefinitely. The extra 2h beyond the real 24h lifetime is
-    # just slack for clock skew / late delivery, not a feature.
-    _STATUS_UPDATE_MAX_AGE_SECONDS = 26 * 3600
+    # database indefinitely. WhatsApp stories live for 24h, so anything
+    # older than that is expired and leaves the local cache.
+    _STATUS_UPDATE_MAX_AGE_SECONDS = 24 * 3600
     # How often vacuum() is allowed to run at most. VACUUM rewrites the whole
     # file, so it belongs nowhere near "every startup" — this is purely to
     # reclaim space after large deletes (clearing chats, the status pruning
     # above) accumulate over time.
     _VACUUM_MIN_INTERVAL_SECONDS = 7 * 24 * 3600
 
-    def _prune_expired_status_updates(self):
+    def _prune_expired_status_updates(self, *, refresh_panel: bool = True):
         """Delete stories older than 24h from the DB and the in-memory cache.
 
-        Runs on a background thread — called once at startup, well after the
-        cutoff for it to block anything the user is waiting on.
+        Runs on a background thread — at startup and again whenever the
+        status list loads, so a WinZapp left open (or in the tray) for days
+        still drops expired stories instead of showing them forever.
+        ``refresh_panel=False`` is for the load path itself, which is
+        already rebuilding the list and must not schedule another load.
         """
         try:
             cutoff = int(time.time()) - self._STATUS_UPDATE_MAX_AGE_SECONDS
@@ -1990,7 +1993,7 @@ class ChatsStoreMixin:
                 bucket = self._status_updates.get(participant) or []
                 kept = []
                 for m in bucket:
-                    ts = int(m.get("messageTimestamp", 0) or m.get("timestamp", 0) or 0)
+                    ts = int(m.get("messageTimestamp", 0) or m.get("timestamp", 0) or m.get("t", 0) or 0)
                     if ts > 1_000_000_000_000:
                         ts //= 1000
                     if ts and ts < cutoff:
@@ -2001,7 +2004,7 @@ class ChatsStoreMixin:
                     self._status_updates[participant] = kept
                 else:
                     self._status_updates.pop(participant, None)
-            if pruned_memory and hasattr(self, "navigation_panel"):
+            if refresh_panel and pruned_memory and hasattr(self, "navigation_panel"):
                 sp = getattr(self.navigation_panel, "status_panel", None)
                 if sp and sp.IsShown():
                     wx.CallAfter(lambda: threading.Thread(target=sp._load_statuses, daemon=True).start())
