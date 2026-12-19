@@ -1928,6 +1928,34 @@ class ChatsStoreMixin:
         ))
 
     def _do_save(self):
+        """Coalesce overlapping saves instead of stacking threads.
+
+        A save pass that outlives the 0.15s debounce used to let the next
+        timer start a second _do_save in parallel, both disputing the
+        database write lock; the slower the app got, the deeper the pile.
+        Now a call that arrives mid-pass only marks "run once more".
+        """
+        lock = getattr(self, "_do_save_guard_lock", None)
+        if lock is None:
+            lock = self._do_save_guard_lock = threading.Lock()
+        with lock:
+            if getattr(self, "_do_save_running", False):
+                self._do_save_rerun = True
+                return
+            self._do_save_running = True
+        try:
+            while True:
+                self._do_save_once()
+                with lock:
+                    if not getattr(self, "_do_save_rerun", False):
+                        break
+                    self._do_save_rerun = False
+        finally:
+            with lock:
+                self._do_save_running = False
+                self._do_save_rerun = False
+
+    def _do_save_once(self):
         """Timer callback: persist only chats/contacts whose row changed.
 
         The 60s poll marks the whole chat set dirty and the 5-minute cycle
