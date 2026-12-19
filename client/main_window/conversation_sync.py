@@ -743,6 +743,17 @@ class ConversationSyncMixin:
             fetched_ids_out.update(
                 (m.get("key") or {}).get("id") for m in all_messages
                 if (m.get("key") or {}).get("id"))
+        # Only the fetched page (plus any placeholder a reply quote fills
+        # below) needs writing back. The merge folds in every resident
+        # record, and persisting that whole list re-encrypted and rewrote
+        # the chat's entire local history on every stale recheck — the
+        # hourly cycle that made a long-open session grind. Resident rows
+        # are already in the database exactly as they are.
+        fetched_ids_for_persist = {
+            (m.get("key") or {}).get("id") for m in all_messages
+            if (m.get("key") or {}).get("id")
+        } if api_ok else set()
+        recovered_for_persist = []
 
         # After fetching, update chat messages
         for msg in all_messages:
@@ -857,7 +868,17 @@ class ConversationSyncMixin:
         # in place: pending local sends must stay the objects echoes stamp.
         merge_stars = getattr(self.db, "merge_message_star_states", None)
         if merge_stars is not None:
-            apply_star_fields(all_messages, merge_stars(remote_jid, all_messages))
+            # Only fetched copies need their stored star state merged back;
+            # resident records already carry theirs in memory. Asking for
+            # every resident row decrypted the whole chat history per sync.
+            fetched_copies = [
+                m for m in all_messages
+                if (m.get("key") or {}).get("id") in fetched_ids_for_persist
+            ]
+            if fetched_copies:
+                apply_star_fields(
+                    fetched_copies,
+                    merge_stars(remote_jid, fetched_copies))
 
         # ── Late-arriving race-condition fix ─────────────────────────────────
         # on_historical_message() and on_new_message() run on the wx main thread
@@ -900,6 +921,7 @@ class ConversationSyncMixin:
         # able to report the fetch as a failed one (docs/traps/sync-completion.md).
         try:
             recovered = fill_placeholders_from_replies(all_messages, self._chat_jids_equivalent)
+            recovered_for_persist = list(recovered or [])
             if recovered:
                 logging.info("[sync_chat_messages] %s: recovered %d message(s) from "
                              "reply quotes", remote_jid, len(recovered))
@@ -1136,7 +1158,19 @@ class ConversationSyncMixin:
             # an old marker with already-present messages (which causes one
             # harmless re-fetch), never a new marker without its message.
             if api_ok and all_messages:
-                self.db.insert_messages_batch(remote_jid, all_messages)
+                to_persist = [
+                    m for m in all_messages
+                    if (m.get("key") or {}).get("id") in fetched_ids_for_persist
+                ]
+                seen_persist = {
+                    (m.get("key") or {}).get("id") for m in to_persist}
+                for record in recovered_for_persist:
+                    record_id = (record.get("key") or {}).get("id")
+                    if record_id and record_id not in seen_persist:
+                        to_persist.append(record)
+                        seen_persist.add(record_id)
+                if to_persist:
+                    self.db.insert_messages_batch(remote_jid, to_persist)
             if message_fetch_satisfied:
                 self.db.upsert_chat(remote_jid, chat)
                 # Same condition as committing the marker, for the same reason:

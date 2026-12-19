@@ -459,3 +459,32 @@ class TestTheDurableWritesAreOrderedForACrash:
         marker = calls.index("upsert_chat")
         assert calls.index("persist_history_gap_jids") < marker
         assert calls.index("persist_backfill_pending_state") < marker
+
+
+class TestAStaleRecheckDoesNotRewriteResidentHistory:
+    """Only the fetched page is written back, never every resident record.
+
+    Regression: the hourly stale recheck merged the fetched page with all
+    resident records and persisted the whole list, re-encrypting and
+    rewriting each chat's entire local history every cycle.
+    """
+
+    def test_only_fetched_messages_are_persisted(self, monkeypatch):
+        stub = _DeltaStub(normalized=[{
+            "key": {"remoteJid": "5511900000000@s.whatsapp.net",
+                    "id": "m1", "fromMe": False},
+            "message": {"conversation": "oi"},
+            "messageType": "conversation",
+            "messageTimestamp": 150,
+        }])
+        _seed_warm_chat(stub)
+        monkeypatch.setattr(
+            main_module.requests, "get",
+            lambda url, **kwargs: _Resp(200, {"response": [{"id": "m1"}]}),
+        )
+        MainWindow.sync_chat_messages(
+            stub, {"remoteJid": "5511900000000@s.whatsapp.net", "t": 100},
+            sync_mode="incremental")
+        persisted_ids = [
+            m["key"]["id"] for _jid, msgs in stub.db.inserted for m in msgs]
+        assert persisted_ids == ["m1"]
