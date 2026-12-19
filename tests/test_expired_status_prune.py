@@ -155,3 +155,22 @@ def test_prune_uses_24h_cutoff_for_db_and_memory():
     assert before - DAY <= stub.cutoffs[0] <= int(time.time()) - DAY
     assert [s["key"]["id"]
             for s in stub._status_updates["a@s.whatsapp.net"]] == ["fresh"]
+
+
+def test_status_without_timestamp_expires_after_being_seen_for_24h():
+    stub = _PruneStub()
+    stub._status_updates = {"a@s.whatsapp.net": [_status("no-ts", None)]}
+    deleted = []
+    stub.db.delete_status_update = deleted.append
+
+    # First prune only records it: a valid just-arrived status stays.
+    stub._prune_expired_status_updates(refresh_panel=False)
+    assert [s["key"]["id"]
+            for s in stub._status_updates["a@s.whatsapp.net"]] == ["no-ts"]
+    assert deleted == []
+
+    # Seen for over 24h: it leaves memory and the database.
+    stub._status_no_ts_first_seen["no-ts"] -= DAY + 60
+    stub._prune_expired_status_updates(refresh_panel=False)
+    assert stub._status_updates == {}
+    assert deleted == ["no-ts"]

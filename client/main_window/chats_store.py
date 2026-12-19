@@ -2074,6 +2074,16 @@ class ChatsStoreMixin:
             if deleted:
                 logging.info("[status_updates] pruned %d expired stories from the database", deleted)
             pruned_memory = 0
+            # A status with no timestamp at all can never age out by the
+            # cutoff above, so it used to live forever. Remember when each
+            # one was first seen by a prune and expire it 24h after that:
+            # a valid just-arrived status is never dropped early, and a
+            # timestamp-less leftover still leaves eventually.
+            no_ts_seen = getattr(self, "_status_no_ts_first_seen", None)
+            if not isinstance(no_ts_seen, dict):
+                no_ts_seen = self._status_no_ts_first_seen = {}
+            now = int(time.time())
+            live_no_ts_ids = set()
             for participant in list(self._status_updates.keys()):
                 bucket = self._status_updates.get(participant) or []
                 kept = []
@@ -2083,8 +2093,23 @@ class ChatsStoreMixin:
                         ts //= 1000
                     if ts and ts < cutoff:
                         pruned_memory += 1
+                    elif not ts:
+                        msg_id = (m.get("key") or {}).get("id") or ""
+                        first_seen = no_ts_seen.setdefault(msg_id, now)
+                        if msg_id and now - first_seen >= self._STATUS_UPDATE_MAX_AGE_SECONDS:
+                            pruned_memory += 1
+                            try:
+                                self.db.delete_status_update(msg_id)
+                            except Exception:
+                                pass
+                        else:
+                            live_no_ts_ids.add(msg_id)
+                            kept.append(m)
                     else:
                         kept.append(m)
+            for msg_id in list(no_ts_seen):
+                if msg_id not in live_no_ts_ids:
+                    no_ts_seen.pop(msg_id, None)
                 if kept:
                     self._status_updates[participant] = kept
                 else:

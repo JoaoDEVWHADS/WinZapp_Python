@@ -19,6 +19,7 @@ from core.wpp_message_time import carry_over_known_timestamps
 from main_window.message_rules import (
     _MAX_ABSENT_CHAT_RETRIES,
     _MAX_EMPTY_DELTA_RETRIES,
+    _MAX_RESIDENT_MESSAGES_PER_CHAT,
     _message_ts,
     apply_history_sync_unread_correction,
     history_gap_closed,
@@ -927,6 +928,15 @@ class ConversationSyncMixin:
                              "reply quotes", remote_jid, len(recovered))
         except Exception:
             logging.exception("[sync_chat_messages] %s: quote recovery failed", remote_jid)
+
+        # Resident cap, same as the live-message path: the merge above
+        # unions the fetched page with every resident record, so without
+        # this a chat's in-memory history only ever grew for the whole
+        # session. Older records stay in the database and page back in
+        # when the user scrolls up.
+        if len(all_messages) > _MAX_RESIDENT_MESSAGES_PER_CHAT:
+            del all_messages[:len(all_messages)
+                              - _MAX_RESIDENT_MESSAGES_PER_CHAT]
 
         # Update records: accept API data only when it actually returned some
         # messages, or fall back to preserving whatever we have in memory.
