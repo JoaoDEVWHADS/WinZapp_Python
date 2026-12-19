@@ -6,6 +6,8 @@ init_UI is available here.
 """
 
 import logging
+import time
+
 import wx
 from core.api_client import api_get
 from core.transcription import statuses as transcription_statuses
@@ -32,7 +34,13 @@ class StatusLoadingMixin:
         mw   = self.main_window
         i18n = mw.i18n
         wx.CallAfter(self._set_list_loading)
-        my_statuses, contacts = self._fetch_statuses_from_api()
+        # Expired stories leave the local DB/cache when the list is opened,
+        # not only at startup: a WinZapp left running for days used to keep
+        # showing (and storing) statuses long past their 24h lifetime.
+        prune = getattr(mw, "_prune_expired_status_updates", None)
+        if callable(prune):
+            prune(refresh_panel=False)
+        my_statuses, contacts = self._fetch_statuses_from_api(drop_expired=True)
         api_ok = getattr(self, "_last_status_api_ok", False)
         my_status_ready = getattr(self, "_last_my_status_ready", False)
         # A non-empty legacy response is safe to reconcile. An empty list is
@@ -52,7 +60,7 @@ class StatusLoadingMixin:
             for msg in msgs:
                 records.append(msg)
         if records:
-            fb_my, fb_contacts = self._parse_statuses(records, i18n)
+            fb_my, fb_contacts = self._parse_statuses(records, i18n, drop_expired=True)
             my_statuses = self._merge_status_lists(my_statuses, fb_my)
             contacts = self._merge_status_contacts(contacts, fb_contacts)
             # The API's copy of a status comes first in the merge and knows
@@ -148,7 +156,7 @@ class StatusLoadingMixin:
                 merged["statuses"].append(s)
         return list(by_jid.values())
 
-    def _fetch_statuses_from_api(self) -> tuple:
+    def _fetch_statuses_from_api(self, *, drop_expired: bool = False) -> tuple:
         """Query WPPConnect's GET /api/{session}/statuses (StatusV3Store).
 
         Returns ``(my_statuses, contacts)`` in the same shape as
@@ -204,9 +212,9 @@ class StatusLoadingMixin:
         self._last_my_status_ready = bool(data.get("myStatusReady")) or bool(
             data.get("myStatus")
         )
-        return self._parse_statuses(records, i18n)
+        return self._parse_statuses(records, i18n, drop_expired=drop_expired)
 
-    def _parse_statuses(self, items, i18n) -> tuple:
+    def _parse_statuses(self, items, i18n, *, drop_expired: bool = False, now=None) -> tuple:
         """
         Separate own statuses from other people's.
 
@@ -223,6 +231,11 @@ class StatusLoadingMixin:
 
         if not isinstance(items, list):
             return my_statuses, contacts
+
+        # Display loads drop stories past WhatsApp's 24h lifetime even if a
+        # source still hands them over; a missing timestamp never drops one.
+        expired_before = (int(now if now is not None else time.time()) - 24 * 3600
+                          if drop_expired else None)
 
         # Group by participant JID (use participant over remoteJid for
         # status@broadcast entries, which is how WhatsApp encodes them).
@@ -244,6 +257,17 @@ class StatusLoadingMixin:
                 "isExpired", "expired", "isStatusExpired",
             )):
                 continue
+            if expired_before is not None:
+                try:
+                    ts = int(item.get("messageTimestamp", 0)
+                             or item.get("timestamp", 0)
+                             or item.get("t", 0) or 0)
+                except (TypeError, ValueError):
+                    ts = 0
+                if ts > 1_000_000_000_000:
+                    ts //= 1000
+                if ts and ts < expired_before:
+                    continue
 
             key = item.get("key", {})
             participant = (key.get("participant") or item.get("participant") or "")
