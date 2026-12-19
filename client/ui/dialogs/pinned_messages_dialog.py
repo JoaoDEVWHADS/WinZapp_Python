@@ -20,6 +20,7 @@ import logging
 
 import wx
 
+from core.menu_binds import releasing_menu_binds_on
 from core.pinned_list import (
     SELECT, SELECT_ALL, SELECT_NEXT, SHOW_FOLDER,
     command_of, kept_index, key_action, message_id, selection_within, toggle_all,
@@ -281,20 +282,27 @@ class PinnedMessagesDialog(wx.Dialog):
         message = self._selected()
         if message is None:
             return
-        # Built on the window's part of the selection, like the actions it
-        # runs (_run): "Selected messages" only when a pin here is selected.
-        with selection_within(self._panel, [message_id(m) for m in self._rows]):
-            menu = self._panel.message_context_menu_for(message, leave=self._leave_menu)
-        if menu is None:
-            return
-        label = self._i18n.t("pinned_go_to_message").replace("&", "")
-        self._menu_go_id = menu.Prepend(wx.ID_ANY, f"{label}\tEnter").GetId()
-        menu.InsertSeparator(1)
-        self._menu_message = message
-        try:
-            self._list.PopupMenu(menu)
-        finally:
-            menu.Destroy()
+        # The menu's items bind on the panel, not here: release them when
+        # the popup returns or every opening leaks handlers on the panel.
+        with releasing_menu_binds_on(self._panel):
+            # Built on the window's part of the selection, like the actions
+            # it runs (_run): "Selected messages" only when a pin here is
+            # selected.
+            with selection_within(self._panel,
+                                  [message_id(m) for m in self._rows]):
+                menu = self._panel.message_context_menu_for(
+                    message, leave=self._leave_menu)
+            if menu is None:
+                return
+            label = self._i18n.t("pinned_go_to_message").replace("&", "")
+            self._menu_go_id = menu.Prepend(
+                wx.ID_ANY, f"{label}\tEnter").GetId()
+            menu.InsertSeparator(1)
+            self._menu_message = message
+            try:
+                self._list.PopupMenu(menu)
+            finally:
+                menu.Destroy()
 
     def _on_menu(self, event):
         message = self._menu_message

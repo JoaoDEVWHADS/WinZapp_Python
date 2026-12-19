@@ -304,6 +304,13 @@ class MyStatusDialog(MyStatusTranscriptionKeys, wx.Dialog):
         # actively wrong (see StatusPanel._show_current_status(), same
         # reasoning).
         self._video_player.stop()
+        # The downloaded status temp is ours; dropping the path without
+        # unlinking leaked one file per status watched.
+        if self._video_local_path:
+            try:
+                os.unlink(self._video_local_path)
+            except Exception:
+                pass
         self._video_local_path = None
         self._video_download_status_id = None
         self._video_bitmap.Hide()

@@ -82,8 +82,8 @@ def test_chat_marker_is_committed_only_after_selected_message_fetch_succeeds():
     assert "message_fetch_satisfied = bool(" in block
     assert "api_ok and incremental_satisfied" in block
     assert "if message_fetch_satisfied:\n                self.db.upsert_chat" in block
-    assert "if api_ok and all_messages:\n                self.db.insert_messages_batch" in block
-    assert block.index("self.db.insert_messages_batch(remote_jid, all_messages)") < block.index(
+    assert "if api_ok and all_messages:" in block
+    assert block.index("self.db.insert_messages_batch(remote_jid, to_persist)") < block.index(
         "self.db.upsert_chat(remote_jid, chat)"
     )
 

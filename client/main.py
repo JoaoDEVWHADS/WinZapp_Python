@@ -222,6 +222,7 @@ from main_window.identity_rules import (  # noqa: F401
 )
 from main_window.log_files import (  # noqa: F401
     _LazyLogFile,
+    BoundedLogFileHandler,
     _consolidate_legacy_log_dir,
 )
 from main_window.message_rules import (  # noqa: F401
@@ -1976,7 +1977,9 @@ def setup_logging():
         # Safe because __main__ only calls setup_logging() after the
         # single-instance mutex is acquired — otherwise a second launch would
         # wipe the log of the instance that is actually running.
-        handler = logging.FileHandler(
+        # Bounded within the run too: one file, current run only, but a
+        # session left open for days must not grow it without limit.
+        handler = BoundedLogFileHandler(
             log_file,
             mode="w",
             encoding="utf-8",

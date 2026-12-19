@@ -2,7 +2,7 @@
 
 import wx
 
-from core.menu_binds import releases_menu_binds
+from core.menu_binds import releasing_menu_binds_on, releases_menu_binds
 
 
 class _Menu:
@@ -144,3 +144,16 @@ def test_bind_arguments_are_forwarded_as_given():
 
     _Narrow().popup()
     assert len(calls) == 1
+
+
+def test_binds_on_another_window_are_released_too():
+    """Pinned/starred windows pop up the panel's menu: its items bind on
+    the panel, so the release has to target the panel, not the dialog."""
+    panel = _Window()
+    for _ in range(50):
+        with releasing_menu_binds_on(panel):
+            menu = _Menu()
+            panel.Bind(wx.EVT_MENU, lambda e: None, menu.item())
+            menu.Destroy()
+    assert panel.menu_handlers() == []
+    assert "Bind" not in vars(panel)

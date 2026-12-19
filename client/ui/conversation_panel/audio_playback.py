@@ -21,6 +21,7 @@ from core.utils import (
 )
 from core.audio_transcode import transcode_audio_to_wav
 from core import playback_controls
+from core.bass_stream import free_bass_channel
 from core.spoken_duration import spoken_progress
 
 
@@ -548,19 +549,14 @@ class AudioPlaybackMixin:
         self._cancel_pending_chain_timers()
         if self._audio_timer.IsRunning():
             self._audio_timer.Stop()
-        # Stop the Tempo FX controller first (it owns the audio output channel)
-        if self._audio_tempo_ctrl is not None:
-            try:
-                self._audio_tempo_ctrl.stop()
-            except Exception:
-                pass
-            self._audio_tempo_ctrl = None
-        if self._audio_stream is not None:
-            try:
-                self._audio_stream.stop()
-            except Exception:
-                pass
-            self._audio_stream = None
+        # Free, not just stop: a stopped BASS channel keeps its handle,
+        # decoder buffers and the open temp file alive, so every voice
+        # note played leaked two channels for the rest of the session.
+        # Tempo first (it owns the audio output channel), then its stream.
+        free_bass_channel(self._audio_tempo_ctrl)
+        self._audio_tempo_ctrl = None
+        free_bass_channel(self._audio_stream)
+        self._audio_stream = None
         self._is_audio_playing = False
         self._current_audio_id = None
         self._audio_controls_anchor_id = None

@@ -5,6 +5,7 @@ the StatusPanel instance, so every attribute set in StatusPanel.__init__/
 init_UI is available here.
 """
 
+import os
 import threading
 import wx
 from ui.media_viewer import MediaViewerDialog
@@ -252,6 +253,13 @@ class StatusViewerMixin:
         # user has since navigated away from would be actively wrong, not
         # just unhelpful.
         self._video_player.stop()
+        # The downloaded status temp is ours; dropping the path without
+        # unlinking leaked one file per status watched.
+        if self._video_local_path:
+            try:
+                os.unlink(self._video_local_path)
+            except Exception:
+                pass
         self._video_local_path = None
         self._video_download_status_id = None
         self._video_bitmap.Hide()

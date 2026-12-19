@@ -187,4 +187,4 @@ class TestCarryOver:
         src = inspect.getsource(MainWindow.sync_chat_messages)
         assert "carry_over_edited_marker(all_messages, local_records)" in src
         assert (src.index("carry_over_edited_marker(")
-                < src.index("self.db.insert_messages_batch(remote_jid, all_messages)"))
+                < src.index("self.db.insert_messages_batch(remote_jid, to_persist)"))

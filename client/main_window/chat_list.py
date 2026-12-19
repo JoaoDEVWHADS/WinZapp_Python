@@ -823,8 +823,19 @@ class ChatListMixin:
             raise
 
     def _do_scheduled_set_chats(self):
-        """Run heavy computation in background; apply UI changes on main thread."""
+        """Run heavy computation in background; apply UI changes on main thread.
+
+        One compute at a time: the pending flag clears before the thread
+        starts, so a compute slower than the 300ms debounce used to let
+        every following message spawn another parallel compute, each
+        scanning every chat. A request that arrives mid-compute now only
+        marks "run once more when this one finishes".
+        """
         self._set_chats_pending = False
+        if getattr(self, "_chat_list_compute_running", False):
+            self._chat_list_compute_rerun = True
+            return
+        self._chat_list_compute_running = True
         self._chat_list_generation += 1
         generation = self._chat_list_generation
         def _bg():
@@ -838,6 +849,11 @@ class ChatListMixin:
                 wx.CallAfter(self._apply_chat_lists_if_current, generation, *result)
             except Exception:
                 logging.exception("[_do_scheduled_set_chats] Unhandled error during scheduled set_chats")
+            finally:
+                self._chat_list_compute_running = False
+                if getattr(self, "_chat_list_compute_rerun", False):
+                    self._chat_list_compute_rerun = False
+                    self._do_scheduled_set_chats()
         threading.Thread(target=_bg, daemon=True).start()
 
     def _preview_sender_from_jid(self, jid: str) -> str:

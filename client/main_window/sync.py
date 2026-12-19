@@ -589,6 +589,13 @@ class SyncMixin:
             # no-op on most launches anyway.
             time.sleep(120)
             self._maybe_vacuum_database()
+            # Hourly for the rest of the session: status pruning used to
+            # run only at startup and when the Status tab loaded, so a
+            # WinZapp left open for days without opening that tab kept
+            # every expired story in memory and in the database.
+            while True:
+                time.sleep(3600)
+                self._prune_expired_status_updates()
         threading.Thread(target=_db_maintenance, daemon=True).start()
         self._start_expired_messages_sweep()  # temporary group messages (expired_messages.py)
 
