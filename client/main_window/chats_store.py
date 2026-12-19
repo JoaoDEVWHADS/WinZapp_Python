@@ -5,6 +5,8 @@ MainWindow instance, so every attribute set in MainWindow.__init__ is
 available here.
 """
 
+import hashlib
+import json
 import logging
 import os
 import shutil
@@ -1894,36 +1896,91 @@ class ChatsStoreMixin:
                         wx.OK | wx.ICON_ERROR,
                     )
 
-    def _do_save(self):
-        """Timer callback: incrementally persist dirty chats and contacts.
+    @staticmethod
+    def _persisted_fingerprint(fields) -> str:
+        """Stable fingerprint of exactly the fields a DB row persists."""
+        try:
+            raw = json.dumps(fields, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            raw = repr(fields)
+        return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
 
-        Uses targeted upsert_chat() / upsert_contacts_batch() instead of the
-        old save_data() full dump.  This avoids re-encrypting every message
-        blob on every save — the dominant source of idle CPU usage.
+    @classmethod
+    def _chat_save_fingerprint(cls, jid, chat) -> str:
+        last = chat.get("lastMessage")
+        if isinstance(last, dict):
+            last = {k: v for k, v in last.items()
+                    if k != stored_transcription.TRANSCRIPTION_KEY}
+        return cls._persisted_fingerprint((
+            chat.get("remoteJid", jid), chat.get("unreadCount", 0),
+            chat.get("pushName", ""), chat.get("name", ""),
+            bool(chat.get("archived") or chat.get("archive")),
+            chat.get("type", "chat"), last, chat.get("t", 0),
+        ))
+
+    @classmethod
+    def _contact_save_fingerprint(cls, jid, contact) -> str:
+        return cls._persisted_fingerprint((
+            contact.get("remoteJid", jid), contact.get("name", ""),
+            contact.get("pushName", ""), contact.get("profilePicUrl", ""),
+            bool(contact.get("isSaved")),
+            contact.get("syncedToPhone", contact.get("synced_to_phone")),
+        ))
+
+    def _do_save(self):
+        """Timer callback: persist only chats/contacts whose row changed.
+
+        The 60s poll marks the whole chat set dirty and the 5-minute cycle
+        marks contacts dirty; writing every row back each time (one commit
+        per chat, re-encrypting each lastMessage) kept the database and the
+        antivirus busy for the whole session and made a long-open WinZapp
+        progressively slower. Fingerprints of the persisted fields let an
+        unchanged row skip the write entirely, and the rows that did change
+        go in one batch transaction.
         """
-        # ── 1. Dirty chats ────────────────────────────────────────────────────
         dirty_chats: set[str] = set(getattr(self, "_dirty_jids_for_save", None) or set())
         self._dirty_jids_for_save = set()
-
-        # Only save explicitly dirty chats.  The old "save all as fallback"
-        # behaviour wrote every chat on every unrelated event (e.g. mark-as-read,
-        # status updates), causing 1-second DB writes even during idle operation.
+        fingerprints = getattr(self, "_saved_chat_fingerprints", None)
+        if not isinstance(fingerprints, dict):
+            fingerprints = self._saved_chat_fingerprints = {}
+        changed = {}
+        pending = {}
         for jid in dirty_chats:
             chat = self.chats.get(jid)
             if not chat:
                 continue
+            fingerprint = self._chat_save_fingerprint(jid, chat)
+            if fingerprints.get(jid) != fingerprint:
+                changed[jid] = chat
+                pending[jid] = fingerprint
+        if changed:
             try:
-                self.db.upsert_chat(jid, chat)
+                self.db.upsert_chats_batch(changed)
+                fingerprints.update(pending)
             except Exception as exc:
-                logging.warning("[_do_save] upsert_chat %s: %s", jid, exc)
+                logging.warning("[_do_save] upsert_chats_batch: %s", exc)
 
-        # ── 2. Contacts (only when explicitly marked dirty) ───────────────────
         if getattr(self, "_contacts_dirty_for_save", False):
             self._contacts_dirty_for_save = False
-            try:
-                self.db.upsert_contacts_batch(dict(self.contacts))
-            except Exception as exc:
-                logging.warning("[_do_save] upsert_contacts_batch: %s", exc)
+            contact_fingerprints = getattr(
+                self, "_saved_contact_fingerprints", None)
+            if not isinstance(contact_fingerprints, dict):
+                contact_fingerprints = self._saved_contact_fingerprints = {}
+            changed_contacts = {}
+            pending_contacts = {}
+            for jid, contact in dict(self.contacts).items():
+                if not isinstance(contact, dict):
+                    continue
+                fingerprint = self._contact_save_fingerprint(jid, contact)
+                if contact_fingerprints.get(jid) != fingerprint:
+                    changed_contacts[jid] = contact
+                    pending_contacts[jid] = fingerprint
+            if changed_contacts:
+                try:
+                    self.db.upsert_contacts_batch(changed_contacts)
+                    contact_fingerprints.update(pending_contacts)
+                except Exception as exc:
+                    logging.warning("[_do_save] upsert_contacts_batch: %s", exc)
 
     def _schedule_save(
         self,
