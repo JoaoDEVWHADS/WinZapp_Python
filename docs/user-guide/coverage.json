@@ -4,6 +4,7 @@
   "commit": "4b8a5c6a",
   "data": "14/10/2026",
   "itens": {
+    "a91cb426eb9e": "Privacidade: a audiência de status \"Compartilhar somente com\" agora pode ser apl",
     "a6831d5728cf": "Desempenho: o WinZapp não fica mais progressivamente lento depois de muitas hora",
     "c58b93259f4c": "Status: status expirados (mais de 24 horas) agora são apagados do banco local ao",
     "a8d556ddbe84": "Configurações (issue 1203): as opções de backup do perfil do WhatsApp (só com o ",
