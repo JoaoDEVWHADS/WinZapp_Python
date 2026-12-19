@@ -4,6 +4,7 @@ This release brings fixes on top of 3.0.0.0.
 
 WHAT'S NEW
 
+- Prestazioni: WinZapp non diventa più progressivamente lento dopo molte ore di apertura. Ha smesso di riscrivere tutte le chat e i contatti ogni minuto, di riscrivere intere cronologie nei ricontrolli di sincronizzazione e di accumulare canali audio, voci di menu, stati scaduti e un file di registro illimitato durante la sessione.
 - Stato: gli stati scaduti (oltre 24 ore) vengono ora rimossi dal database locale all’apertura dell’elenco degli stati, non solo all’avvio, così non restano visibili se WinZapp resta aperto per giorni.
 - Impostazioni (issue 1203): le opzioni del backup del profilo WhatsApp (solo con il motore WPPConnect) passano dalla finestra "Backup del profilo", aperta dalla pagina Archiviazione, alla fine della pagina Connessione. Gli elenchi di caselle delle impostazioni ora mettono il focus sul primo elemento quando ci si entra.
 - Updates (issue 1255): when installing an update with the Neonize engine, the installer now also waits for the Neonize bridge this WinZapp started, found through its bridge.pid file, and stops it if it does not exit in time, even with custom API on. Before, a bridge still running kept the neonize_bridge files open, so the install failed with a sharing violation, was left half done and WinZapp was not reopened.
