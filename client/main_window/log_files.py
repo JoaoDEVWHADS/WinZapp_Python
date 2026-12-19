@@ -157,3 +157,51 @@ def _consolidate_legacy_log_dir() -> None:
     except OSError:
         # Not empty (something we could not move) — leave it alone.
         pass
+
+
+class BoundedLogFileHandler(logging.FileHandler):
+    """A FileHandler that keeps one log file bounded during a long session.
+
+    log.log deliberately holds only the current run in a single file, but
+    nothing bounded it *within* the run: a WinZapp left open for days (or
+    one noisy loop) grew it without limit — 850 MB was observed. Past
+    ``max_bytes`` the oldest half is dropped in place, keeping the recent
+    tail diagnosis actually reads, still in the same single file.
+    """
+
+    def __init__(self, filename, max_bytes=20 * 1024 * 1024, **kwargs):
+        super().__init__(filename, **kwargs)
+        self.max_bytes = max_bytes
+        self._rolling = False
+
+    def emit(self, record):
+        if not self._rolling:
+            try:
+                if self.stream is not None and \
+                        self.stream.tell() >= self.max_bytes:
+                    self._roll()
+            except Exception:
+                pass
+        super().emit(record)
+
+    def _roll(self):
+        self._rolling = True
+        try:
+            self.flush()
+            keep = self.max_bytes // 2
+            with open(self.baseFilename, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                fh.seek(max(0, size - keep))
+                tail = fh.read()
+            newline = tail.find(b"\n")
+            if newline >= 0:
+                tail = tail[newline + 1:]
+            self.stream.seek(0)
+            self.stream.truncate(0)
+            self.stream.write(tail.decode("utf-8", "replace"))
+            self.stream.flush()
+        except Exception:
+            pass
+        finally:
+            self._rolling = False
