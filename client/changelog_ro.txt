@@ -4,6 +4,7 @@ Această versiune aduce corectări față de 3.0.0.0.
 
 NOUTĂȚI
 
+- Confidențialitate: publicul de stare „Distribuie doar cu” poate fi aplicat acum fără niciun contact selectat, ca nimeni să nu-ți vadă starea, în loc ca WinZapp să ceară cel puțin un contact și să nu aplice nimic.
 - Performanță: WinZapp nu mai încetinește progresiv după multe ore de funcționare. Nu mai rescrie toate conversațiile și contactele în fiecare minut, nu mai rescrie istorice întregi la reverificările de sincronizare și nu mai acumulează canale audio, elemente de meniu, stări expirate și un fișier jurnal nelimitat în timpul sesiunii.
 - Stare: stările expirate (mai vechi de 24 de ore) sunt acum șterse din baza de date locală la deschiderea listei de stări, nu doar la pornire, așa că nu mai rămân vizibile dacă WinZapp rămâne deschis zile întregi.
 - Setări (issue 1203): opțiunile copiei de siguranță a profilului WhatsApp (doar cu motorul WPPConnect) trec din fereastra "Copie de siguranță a profilului", deschisă din pagina Stocare, la sfârșitul paginii Conexiune. Listele de casete din setări pun acum focalizarea pe primul element la intrare.

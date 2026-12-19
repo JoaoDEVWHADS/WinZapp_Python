@@ -4,6 +4,7 @@ W tej wersji dodano tłumaczenie wiadomości głosowych, dyktowanie, napisy na �
 
 NOWOŚCI
 
+- Prywatność: odbiorców statusu „Udostępniaj tylko” można teraz zastosować bez wybranych kontaktów, aby nikt nie widział Twojego statusu, zamiast WinZapp żądał co najmniej jednego kontaktu i nic nie stosował.
 - Wydajność: WinZapp nie zwalnia już stopniowo po wielu godzinach działania. Przestał co minutę przepisywać wszystkie czaty i kontakty, przepisywać całe historie przy ponownych sprawdzeniach synchronizacji oraz gromadzić kanały audio, pozycje menu, wygasłe statusy i nieograniczony plik dziennika w trakcie sesji.
 - Status: wygasłe statusy (starsze niż 24 godziny) są teraz usuwane z lokalnej bazy danych przy otwieraniu listy statusów, a nie tylko przy uruchamianiu, więc nie pozostają widoczne, gdy WinZapp działa przez wiele dni.
 - Ustawienia (issue 1203): opcje kopii zapasowej profilu WhatsApp (tylko silnik WPPConnect) przeniesiono z okna "Kopia zapasowa", otwieranego ze strony Przechowywanie, na koniec strony Połączenie. Listy pól wyboru w ustawieniach ustawiają teraz fokus na pierwszym elemencie po wejściu.

@@ -4,6 +4,7 @@ Bu sürüm 3.0.0.0 üzerine düzeltmeler getirir.
 
 YENİLİKLER
 
+- Gizlilik: "Yalnızca şunlarla paylaş" durum kitlesi artık hiç kişi seçilmeden uygulanabiliyor; böylece durumunuzu kimse görmüyor. WinZapp artık en az bir kişi isteyip hiçbir şey uygulamadan durmuyor.
 - Performans: WinZapp artık uzun saatler açık kaldıktan sonra giderek yavaşlamıyor. Her dakika tüm sohbetleri ve kişileri yeniden yazmayı, senkronizasyon kontrollerinde tüm geçmişleri yeniden yazmayı ve oturum boyunca ses kanalları, menü öğeleri, süresi dolmuş durumlar ve sınırsız bir günlük dosyası biriktirmeyi bıraktı.
 - Durum: süresi dolmuş durumlar (24 saatten eski) artık yalnızca açılışta değil, durum listesi açıldığında da yerel veritabanından siliniyor; böylece WinZapp günlerce açık kalsa bile görünür kalmıyorlar.
 - Ayarlar (issue 1203): WhatsApp profil yedeği seçenekleri (yalnızca WPPConnect altyapısında), Depolama sayfasından açılan "Profil yedekleme" penceresinden Bağlantı sayfasının sonuna taşındı. Ayarlardaki onay kutusu listeleri artık girildiğinde ilk öğeye odaklanıyor.

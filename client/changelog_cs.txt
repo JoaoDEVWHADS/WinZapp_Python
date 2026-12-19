@@ -4,6 +4,7 @@ Toto vydání přináší opravy oproti verzi 3.0.0.0.
 
 NOVINKY
 
+- Soukromí: soukromí stavu „Sdílet pouze s“ lze nyní použít i bez vybraného kontaktu, takže váš stav neuvidí nikdo, místo aby WinZapp požadoval alespoň jeden kontakt a nic nepoužil.
 - Výkon: WinZapp už po mnoha hodinách otevření postupně nezpomaluje. Přestal každou minutu přepisovat všechny chaty a kontakty, přepisovat celé historie při opětovných kontrolách synchronizace a hromadit zvukové kanály, položky nabídek, vypršené stavy a neomezený soubor protokolu během relace.
 - Stav: vypršelé stavy (starší než 24 hodin) se nyní z místní databáze mažou při otevření seznamu stavů, nejen při spuštění, takže nezůstanou viditelné, když WinZapp běží celé dny.
 - Nastavení (issue 1203): možnosti zálohy profilu WhatsApp (jen s enginem WPPConnect) se přesunuly z okna "Záloha profilu", otevíraného ze stránky Úložiště, na konec stránky Připojení. Seznamy zaškrtávacích polí v nastavení nyní po vstupu zaměří první položku.
