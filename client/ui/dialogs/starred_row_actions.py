@@ -24,6 +24,7 @@ import logging
 
 import wx
 
+from core.menu_binds import releasing_menu_binds_on
 from core.starred_actions import (
     ACTIVATE, UNSTAR, activation_route, can_activate, can_open, can_save,
     chat_is_open, command_for, gone_after_action, row_key,
@@ -244,16 +245,21 @@ class StarredRowActions:
             return
         self._menu_entry = entry
         self._ids = {}
-        menu = self._conversation_menu(entry) if self.chat_open(entry) else self._short_menu(entry)
-        if menu is None:
-            return
-        self._item_ids = _item_ids(menu)
-        try:
-            self._list.PopupMenu(menu)
-        finally:
-            menu.Destroy()
-            # Ids are recycled: a later menu of the window must not match.
-            self._menu_entry, self._item_ids, self._ids = None, set(), {}
+        # The conversation menu's items bind on the panel, not here:
+        # release them when the popup returns or every opening leaks
+        # handlers on the panel.
+        with releasing_menu_binds_on(panel):
+            menu = (self._conversation_menu(entry) if self.chat_open(entry)
+                    else self._short_menu(entry))
+            if menu is None:
+                return
+            self._item_ids = _item_ids(menu)
+            try:
+                self._list.PopupMenu(menu)
+            finally:
+                menu.Destroy()
+                # Ids are recycled: a later menu of the window must not match.
+                self._menu_entry, self._item_ids, self._ids = None, set(), {}
 
     def _conversation_menu(self, entry):
         """The message list's own menu for the row, led by "Open in the
