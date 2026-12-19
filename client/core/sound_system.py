@@ -67,6 +67,7 @@ from sound_lib import stream
 from sound_lib.main import bass_call
 import sound_lib.main as _bass_main
 
+from core.bass_stream import free_bass_channel
 from core.audio_devices import find_output_device_index, find_default_output_device_index
 from core.alert_tones import (
     ALERT_TONE_COUNT, alert_tone_choice_keys, discover_alert_tone_choices,
@@ -1188,7 +1189,13 @@ class Sound(stream.FileStream):
             # on their own without going through this fallback again.
             if self.sound_system.handle_playback_failure():
                 try:
-                    stream.FileStream(file=self.file).play()
+                    # Keep the one-shot stream reachable so the next
+                    # recovery can free it instead of leaking a handle
+                    # per device failure.
+                    free_bass_channel(
+                        getattr(self, "_recovery_stream", None))
+                    self._recovery_stream = stream.FileStream(file=self.file)
+                    self._recovery_stream.play()
                 except Exception:
                     pass
 
@@ -1276,10 +1283,7 @@ class AlertPreviewController:
     def stop(self):
         self._timer.Stop()
         if self._sound is not None:
-            try:
-                self._sound.stop()
-            except Exception:
-                pass
+            free_bass_channel(self._sound)
             self._sound = None
         self.button.SetLabel(self.main_window.i18n.t(self.play_label_key))
 

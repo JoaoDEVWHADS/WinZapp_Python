@@ -15,6 +15,7 @@ import threading
 import time
 import wx
 from main_window.typing_feedback import stop_typing_sound
+from core.bass_stream import free_bass_channel
 from core.typing_sound import load_typing_sound
 from core.sound_system import (
     DEFAULT_PACK_ID,
@@ -1636,6 +1637,8 @@ class SettingsMixin:
         # on a dead handle) while all freshly loaded sounds kept working.
         cache = getattr(self, "_notification_sound_cache", None)
         if cache is not None:
+            for cached_sound in list(cache.values()):
+                free_bass_channel(cached_sound)
             cache.clear()
         active_pack = self.get_active_sound_pack()
         default_pack = self._default_sound_pack
@@ -1647,6 +1650,7 @@ class SettingsMixin:
         classic = bool(self.settings.get("classic_sounds", {}).get("whatsapp_2016", False))
         for key, _default_filename in SOUND_EVENTS:
             override_path = sound_event_override_path(events_cfg, key)
+            free_bass_channel(getattr(self, f"{key}_sound", None))
             if key == "typing":
                 self.typing_sound = load_typing_sound(
                     self.sound_system, active_pack, default_pack, override_path, pack_id)
@@ -1676,6 +1680,7 @@ class SettingsMixin:
         # classic option's own error sound, silent otherwise.
         error_path = (resolve_classic_sound_path(default_pack, "voicemsg_errorrecording")
                       if classic else "")
+        free_bass_channel(getattr(self, "voicemsg_errorrecording_sound", None))
         if error_path:
             self.voicemsg_errorrecording_sound = load_sound(self.sound_system, error_path)
         else:

@@ -45,6 +45,7 @@ import sound_lib.stream as sl_stream
 from sound_lib.effects import Tempo
 
 from core.audio_transcode import transcode_audio_to_wav
+from core.bass_stream import free_bass_channel
 
 _CREATE_NO_WINDOW = 0x08000000
 
@@ -332,18 +333,10 @@ class VideoPlayer:
         # Tempo FX (when active) owns the audio output channel — stop it
         # before the decode stream it wraps, mirroring ConversationsPanel's
         # own _stop_audio().
-        if self._tempo_ctrl is not None:
-            try:
-                self._tempo_ctrl.stop()
-            except Exception:
-                pass
-            self._tempo_ctrl = None
-        if self._audio_stream is not None:
-            try:
-                self._audio_stream.stop()
-            except Exception:
-                pass
-            self._audio_stream = None
+        free_bass_channel(self._tempo_ctrl)
+        self._tempo_ctrl = None
+        free_bass_channel(self._audio_stream)
+        self._audio_stream = None
         # Only after the streams above stopped: BASS may hold the WAV open
         # (Windows refuses to delete an open file).
         self._discard_temp_wav()
@@ -395,12 +388,8 @@ class VideoPlayer:
             ctrl.play()
 
         def _clear():
-            for ctrl in (self._tempo_ctrl, self._audio_stream):
-                if ctrl is not None:
-                    try:
-                        ctrl.stop()
-                    except Exception:
-                        pass
+            free_bass_channel(self._tempo_ctrl)
+            free_bass_channel(self._audio_stream)
             self._audio_stream = None
             self._tempo_ctrl = None
 

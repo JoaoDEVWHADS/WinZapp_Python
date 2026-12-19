@@ -9,6 +9,7 @@ import base64
 import logging
 import os
 import sound_lib.stream as sl_stream
+from core.bass_stream import free_bass_channel
 import tempfile
 import threading
 import wave
@@ -343,10 +344,7 @@ class StatusVoiceMixin:
     def _stop_recorded_audio_preview(self):
         self._recorded_audio_timer.Stop()
         if self._recorded_audio_sound is not None:
-            try:
-                self._recorded_audio_sound.stop()
-            except Exception:
-                pass
+            free_bass_channel(self._recorded_audio_sound)
             self._recorded_audio_sound = None
         self._cleanup_recorded_audio_temp_file()
         if hasattr(self, "_voice_play_btn"):
